@@ -1,0 +1,2404 @@
+// K Music Player — renderer
+import { icon, hydrateIcons } from './icons.js';
+import { openFixer } from './fixer.js';
+import { initTooltips, setTip } from './tooltip.js';
+import { openColorPicker } from './colorpicker.js';
+import { overlayScrollbar } from './scrollbar.js';
+import { t as L, isMany, locale, getLang, setLang, LANGS, translateStatic } from './i18n.js';
+import { initPlaylists, playlists, getPlaylist, createPlaylist, renamePlaylist, deletePlaylist, setPlaylistCover, addTracks, removeTrackAt, moveTrack } from './playlists.js';
+import { applyAccent, transitionAccent, currentAccent, accentSetting, setAccentSetting, accentFromCover, brandSrc, PRESETS, DEFAULT_ACCENT } from './accent.js';
+const api = window.kmp;
+const $ = (s, r = document) => r.querySelector(s);
+const view = $('#view');
+applyAccent(currentAccent(), { save: false }); // before anything is painted: no flash of the default colour
+hydrateIcons(); // swap the <i data-icon> placeholders of index.html for Lucide SVGs
+initTooltips(); // custom tooltips for every [title]
+translateStatic(document, setTip); // static texts of index.html in the interface language
+
+/* ================= helpers ================= */
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// file URLs: kmp:// in the app; the browser preview (scripts/preview-server.js) provides http ones
+const media = api.mediaUrl || ((p) => 'kmp://media/' + encodeURIComponent(p));
+const thumb = api.thumbUrl || ((p) => 'kmp://thumb/' + encodeURIComponent(p));
+const norm = (s) => String(s ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+const collator = new Intl.Collator('fr', { sensitivity: 'base', numeric: true });
+const cmp = (a, b) => collator.compare(a ?? '', b ?? '');
+const sortName = (s) => String(s || '').replace(/^(the|les|le|la|l')\s*/i, '');
+// French number format uses a narrow no-break space (U+202F) that Basement Grotesque
+// does not have: swap it for a regular no-break space so "32 749" keeps its separator.
+const fixSpaces = (s) => s.replace(/ /g, ' ');
+// numbers in the interface language (French: narrow-space thousands, fixed above)
+const nf = { format: (v) => fixSpaces(new Intl.NumberFormat(locale()).format(v)) };
+const store = {
+  get: (k, d) => { try { const v = localStorage.getItem('kmp.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set: (k, v) => { try { localStorage.setItem('kmp.' + k, JSON.stringify(v)); } catch {} },
+};
+
+function fmtTime(s) {
+  s = Math.max(0, Math.floor(s || 0));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`;
+}
+function fmtLong(s) {
+  s = Math.round(s || 0);
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  if (d) return `${d} ${L('j')} ${h} h`;
+  if (h) return `${h} h ${String(m).padStart(2, '0')}`;
+  return m ? `${m} min` : '< 1 min';
+}
+function fmtSize(b) {
+  if (!b) return null;
+  const u = ['o', 'Ko', 'Mo', 'Go', 'To'].map((x) => L(x));
+  let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return `${b.toLocaleString(locale(), { maximumFractionDigits: 1 })} ${u[i]}`;
+}
+const plural = (n, one, many) => `${nf.format(n)} ${isMany(n) ? L(many) : L(one)}`;
+
+function codecName(t) {
+  const c = String(t.codec || '');
+  if (/layer 3/i.test(c)) return 'MP3';
+  if (/vorbis/i.test(c)) return 'Vorbis';
+  if (/pcm/i.test(c)) return /aiff/i.test(t.container || '') ? 'AIFF' : 'WAV';
+  if (/mpeg-4|aac/i.test(c)) return 'AAC';
+  return c.split(' ')[0].toUpperCase() || '?';
+}
+const isHiRes = (t) => (t.bitDepth || 0) > 16 || (t.sampleRate || 0) > 48000;
+function quality(t) {
+  const c = codecName(t);
+  if (t.lossless) {
+    const sr = t.sampleRate ? +(t.sampleRate / 1000).toFixed(1) : null;
+    return `${c} ${t.bitDepth || 16}/${sr ?? '?'}`;
+  }
+  return t.bitrate ? `${c} ${t.bitrate}k` : c;
+}
+const fmtBadge = (t) => `<span class="fmt${isHiRes(t) ? ' hires' : ''}">${esc(quality(t))}</span>`;
+
+const ICON = {
+  play: icon('play', 'solid'),
+  shuffle: icon('shuffle'),
+  folder: icon('folder'),
+  folderPlus: icon('folderPlus'),
+  arrow: icon('arrow'),
+  disc: icon('disc'),
+  ext: icon('ext'),
+  x: icon('x'),
+  refresh: icon('refresh'),
+  wand: icon('wand'),
+  plus: icon('plus'),
+  check: icon('check'),
+  listPlus: icon('listPlus'),
+  trash: icon('trash'),
+  pencil: icon('pencil'),
+  playlists: icon('playlists'),
+  imagePlus: icon('imagePlus'),
+  mosaic: icon('mosaic'),
+  listStart: icon('listStart'),
+  listEnd: icon('listEnd'),
+  fileUp: icon('fileUp'),
+  fileDown: icon('fileDown'),
+};
+
+// Stable album id derived from "album artist + album" (survives rescans and tag edits elsewhere)
+function albumId(key) {
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return 'a' + (h >>> 0).toString(36);
+}
+// playing indicator: three SVG strokes with round line caps (true half circles at any size),
+// their length animated in CSS (see .eq in styles.css)
+const eq = '<svg class="eq" viewBox="0 0 13 12" aria-hidden="true"><path transform="translate(1.5 0)"/><path transform="translate(6.5 0)"/><path transform="translate(11.5 0)"/></svg>';
+
+function art(cover, label, { full = false } = {}) {
+  if (!cover) return `<div class="placeholder" title="${esc(label || '')}"><img data-brand="sigle" src="${brandSrc('sigle')}" alt="" draggable="false"></div>`;
+  return `<img loading="lazy" decoding="async" src="${full ? media(cover) : thumb(cover)}" alt="" draggable="false">`;
+}
+// Images fade in once loaded (inline handlers are blocked by the CSP).
+document.addEventListener('load', (e) => { if (e.target.tagName === 'IMG') e.target.classList.add('loaded'); }, true);
+document.addEventListener('error', (e) => { if (e.target.tagName === 'IMG') e.target.style.visibility = 'hidden'; }, true);
+
+let toastTimer;
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+/* ================= library index ================= */
+let lib = { roots: [], tracks: [] };
+let byId = new Map();
+let albums = [], albumById = new Map();
+let artists = [], artistByName = new Map();
+let genres = [], genreByName = new Map();
+let years = new Map();
+
+const UNKNOWN_LABELS = new Set(['Artiste inconnu', 'Album inconnu', 'Artistes divers']);
+const unknownLabel = (v) => (UNKNOWN_LABELS.has(v) ? L(v) : v);
+function buildIndex() {
+  byId = new Map(lib.tracks.map((t) => [t.id, t]));
+  const am = new Map();
+  for (const t of lib.tracks) {
+    // placeholders written by the scanner ("Artiste inconnu"…) are shown in the interface language;
+    // the album key (and so its id) keeps using the stored values
+    t._o ||= { artist: t.artist, album: t.album, albumArtist: t.albumArtist };
+    t.artist = unknownLabel(t._o.artist);
+    t.album = unknownLabel(t._o.album);
+    t.albumArtist = unknownLabel(t._o.albumArtist);
+    t._s = norm(t.title); // search: each kind of result matches on its own name only (track title here)
+    const key = norm(t._o.albumArtist) + '\u0000' + norm(t._o.album);
+    let a = am.get(key);
+    if (!a) am.set(key, (a = { id: albumId(key), title: t.album, artist: t.albumArtist, tracks: [], genres: new Set(), year: null, added: 0, duration: 0, cover: null, label: null, size: 0 }));
+    a.tracks.push(t);
+    t.genre.forEach((g) => a.genres.add(g));
+    if (t.year && (!a.year || t.year < a.year)) a.year = t.year;
+    a.added = Math.max(a.added, t.added || 0);
+    a.duration += t.duration || 0;
+    a.size += t.size || 0;
+    a.cover ||= t.cover;
+    a.label ||= t.label;
+    t._album = a;
+  }
+  albums = [...am.values()];
+  albumById = new Map();
+  for (const a of albums) {
+    a.tracks.sort((x, y) => (x.disc || 1) - (y.disc || 1) || (x.track || 999) - (y.track || 999) || cmp(x.title, y.title));
+    a.genres = [...a.genres];
+    a.discs = new Set(a.tracks.map((t) => t.disc || 1)).size;
+    const counts = {};
+    a.tracks.forEach((t) => { const q = quality(t); counts[q] = (counts[q] || 0) + 1; });
+    a.quality = Object.entries(counts).sort((x, y) => y[1] - x[1])[0][0];
+    a.hires = a.tracks.some(isHiRes);
+    a.lossless = a.tracks.every((t) => t.lossless); // the whole album is lossless
+    a.codec = codecName(a.tracks[0]);
+    a._s = norm(a.title); // search: album title only
+    albumById.set(a.id, a);
+  }
+
+  artistByName = new Map();
+  for (const a of albums) {
+    let ar = artistByName.get(a.artist);
+    if (!ar) artistByName.set(a.artist, (ar = { name: a.artist, albums: [], tracks: 0, duration: 0, genres: new Set(), cover: null }));
+    ar.albums.push(a);
+    ar.tracks += a.tracks.length;
+    ar.duration += a.duration;
+    a.genres.forEach((g) => ar.genres.add(g));
+  }
+  artists = [...artistByName.values()];
+  for (const ar of artists) {
+    ar.albums.sort((x, y) => (x.year || 9999) - (y.year || 9999) || cmp(x.title, y.title));
+    ar.cover = [...ar.albums].reverse().find((a) => a.cover)?.cover || null;
+    ar.genres = [...ar.genres];
+    ar._s = norm(ar.name);
+  }
+
+  const gm = new Map();
+  for (const a of albums) {
+    for (const g of a.genres) {
+      const k = norm(g);
+      let G = gm.get(k);
+      if (!G) gm.set(k, (G = { name: g, albums: [], tracks: 0, duration: 0 }));
+      G.albums.push(a);
+      G.tracks += a.tracks.filter((t) => t.genre.some((x) => norm(x) === k)).length;
+      G.duration += a.duration;
+    }
+  }
+  genres = [...gm.values()];
+  genreByName = new Map(genres.map((g) => [norm(g.name), g]));
+
+  years = new Map();
+  for (const a of albums) if (a.year) (years.get(a.year) || years.set(a.year, []).get(a.year)).push(a);
+
+  const total = lib.tracks.reduce((s, t) => s + (t.duration || 0), 0);
+  const size = lib.tracks.reduce((s, t) => s + (t.size || 0), 0);
+  renderLibStats(total, size);
+}
+
+/* ---- library stats tiles (sidebar) ---- */
+function renderLibStats(seconds, bytes) {
+  const box = $('#lib-stats');
+  if (!lib.tracks.length) { box.innerHTML = ''; return; }
+  const hours = seconds / 3600;
+  const [time, timeUnit] = hours >= 1 ? [Math.round(hours), 'h'] : [Math.round(seconds / 60), 'min'];
+  const gb = bytes / 1024 ** 3;
+  const [disk, diskUnit, diskDec] = gb >= 1000 ? [gb / 1024, L('To'), 1] : gb >= 1 ? [gb, L('Go'), gb < 10 ? 1 : 0] : [bytes / 1024 ** 2, L('Mo'), 0];
+  const stats = [
+    { key: 'albums', v: albums.length, label: isMany(albums.length) ? L('Albums') : L('Album') },
+    { key: 'tracks', v: lib.tracks.length, label: isMany(lib.tracks.length) ? L('Titres') : L('Titre') },
+    { key: 'time', v: time, unit: timeUnit, label: L("Heures d'écoute") },
+    { key: 'disk', v: disk, unit: diskUnit, dec: diskDec, label: L('Stockage') },
+  ];
+  if (!box.children.length) {
+    box.innerHTML = `<div class="stat-stage">${stats.map((s, i) => `<div class="stat-slide${i === 0 ? ' on' : ''}" data-stat="${s.key}">
+        <b><span class="n" data-v="0">0</span><small></small></b><span class="l"></span></div>`).join('')}</div>
+      <div class="stat-dots">${stats.map((_, i) => `<i${i === 0 ? ' class="on"' : ''}></i>`).join('')}</div>`;
+    box.title = L('Cliquer pour la statistique suivante');
+    startStatRotation(box);
+  }
+  for (const s of stats) {
+    const el = box.querySelector(`[data-stat="${s.key}"]`);
+    el.querySelector('small').textContent = s.unit || '';
+    el.querySelector('.l').textContent = s.key === 'time' && s.unit === 'min' ? L("Minutes d'écoute") : s.label;
+    countUp(el.querySelector('.n'), s.v, s.dec || 0);
+  }
+}
+// Rotating counter: one statistic at a time, next one every 4 s (click = next).
+// Paused while the pointer is over it or the window is hidden.
+function startStatRotation(box) {
+  let i = 0, timer = 0;
+  const show = (n) => {
+    const slides = box.querySelectorAll('.stat-slide'), dots = box.querySelectorAll('.stat-dots i');
+    i = n % slides.length;
+    slides.forEach((s, k) => s.classList.toggle('on', k === i));
+    dots.forEach((d, k) => d.classList.toggle('on', k === i));
+  };
+  const stop = () => { clearInterval(timer); timer = 0; };
+  const start = () => { stop(); if (!document.hidden && !box.matches(':hover')) timer = setInterval(() => show(i + 1), 4000); };
+  box.addEventListener('click', () => { show(i + 1); start(); });
+  box.addEventListener('mouseenter', stop);
+  box.addEventListener('mouseleave', start);
+  document.addEventListener('visibilitychange', start);
+  start();
+}
+// numbers roll up to their new value
+function countUp(el, to, dec) {
+  const from = parseFloat(el.dataset.v) || 0;
+  el.dataset.v = to;
+  const fmt = (v) => fixSpaces(v.toLocaleString('fr-FR', { minimumFractionDigits: dec, maximumFractionDigits: dec }));
+  if (from === to) { el.textContent = fmt(to); return; }
+  const start = performance.now(), dur = 900;
+  const step = (now) => {
+    const k = Math.min(1, (now - start) / dur);
+    const e = 1 - Math.pow(1 - k, 3);
+    el.textContent = fmt(from + (to - from) * e);
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+/* ================= sorting ================= */
+const SORTS = {
+  albums: {
+    artist: { label: 'Artiste', fn: (a, b) => cmp(sortName(a.artist), sortName(b.artist)) || (a.year || 0) - (b.year || 0) || cmp(a.title, b.title) },
+    title: { label: 'Titre', fn: (a, b) => cmp(a.title, b.title) },
+    year: { label: 'Année', fn: (a, b) => (a.year || 0) - (b.year || 0) || cmp(sortName(a.artist), sortName(b.artist)) },
+    added: { label: 'Ajout', fn: (a, b) => a.added - b.added },
+    genre: { label: 'Genre', fn: (a, b) => cmp(a.genres[0] || '~', b.genres[0] || '~') || cmp(sortName(a.artist), sortName(b.artist)) },
+  },
+  artists: {
+    name: { label: 'Nom', fn: (a, b) => cmp(sortName(a.name), sortName(b.name)) },
+    albums: { label: 'Albums', fn: (a, b) => a.albums.length - b.albums.length || a.tracks - b.tracks },
+    tracks: { label: 'Titres', fn: (a, b) => a.tracks - b.tracks },
+  },
+  genres: {
+    count: { label: 'Albums', fn: (a, b) => a.albums.length - b.albums.length },
+    name: { label: 'Nom', fn: (a, b) => cmp(a.name, b.name) },
+    duration: { label: 'Durée', fn: (a, b) => a.duration - b.duration },
+  },
+  tracks: {
+    title: { label: 'Titre', fn: (a, b) => cmp(a.title, b.title) },
+    artist: { label: 'Artiste', fn: (a, b) => cmp(sortName(a.artist), sortName(b.artist)) || (a.year || 0) - (b.year || 0) || cmp(a.album, b.album) || (a.disc || 1) - (b.disc || 1) || (a.track || 0) - (b.track || 0) },
+    album: { label: 'Album', fn: (a, b) => cmp(a.album, b.album) || (a.disc || 1) - (b.disc || 1) || (a.track || 0) - (b.track || 0) },
+    year: { label: 'Année', fn: (a, b) => (a.year || 0) - (b.year || 0) || cmp(a.album, b.album) || (a.track || 0) - (b.track || 0) },
+    genre: { label: 'Genre', fn: (a, b) => cmp(a.genre[0] || '~', b.genre[0] || '~') },
+    format: { label: 'Format', fn: (a, b) => (a.lossless - b.lossless) || (a.bitDepth || 0) - (b.bitDepth || 0) || (a.sampleRate || 0) - (b.sampleRate || 0) || (a.bitrate || 0) - (b.bitrate || 0) },
+    duration: { label: 'Durée', fn: (a, b) => a.duration - b.duration },
+  },
+  years: { year: { label: 'Année', fn: () => 0 } },
+};
+const sortState = store.get('sort', {
+  albums: { key: 'artist', dir: 1 }, artists: { key: 'name', dir: 1 }, genres: { key: 'count', dir: -1 },
+  tracks: { key: 'artist', dir: 1 }, years: { key: 'year', dir: -1 },
+});
+// Sorting 30 000+ tracks with a locale collator is costly: results are cached per list and
+// per sort order. The cache is keyed by the list itself, so a rebuilt library invalidates it.
+const sortCache = new WeakMap();
+function sorted(list, kind) {
+  const s = sortState[kind];
+  const key = `${kind}|${s.key}|${s.dir}`;
+  let byKey = sortCache.get(list);
+  if (!byKey) sortCache.set(list, (byKey = new Map()));
+  if (byKey.has(key)) return byKey.get(key);
+  const fn = SORTS[kind][s.key].fn;
+  const out = [...list].sort((a, b) => s.dir * fn(a, b));
+  byKey.set(key, out);
+  return out;
+}
+function sorter(kind) {
+  const s = sortState[kind];
+  const keys = Object.entries(SORTS[kind]);
+  return `<div class="sorter">${keys.length > 1 ? keys.map(([k, v]) => `<button data-sort="${kind}:${k}" class="${s.key === k ? 'active' : ''}">${L(v.label)}</button>`).join('') : ''}
+    <button class="dir ${s.dir < 0 ? 'desc' : ''}" data-sortdir="${kind}" title="${L("Inverser l'ordre")}">${ICON.arrow}</button></div>`;
+}
+
+/* ================= routing ================= */
+let route = store.get('route', { view: 'albums' });
+if (!['albums', 'artists', 'genres', 'years', 'tracks', 'playlists', 'settings'].includes(route.view)) route = { view: 'albums' };
+// Browser-like history: back / forward stacks, each entry remembers its scroll position
+const historyStack = [];
+const forwardStack = [];
+let query = '';
+let viewTracks = [];
+let onViewScroll = null;
+
+const here = () => ({ ...route, scroll: view.scrollTop });
+/* Page changes: a short crossfade (View Transitions API), and the clicked album cover grows into
+   the cover of the album page. Skipped while the accent colour is crossfading (one transition at
+   a time) and with reduced motion. */
+let navSource = null; // cover (.art) of the clicked card, set by the click handler
+let accentBusy = false;
+function navTransition(update) {
+  const src = navSource;
+  navSource = null;
+  if (!document.startViewTransition || accentBusy || document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) { update(); return; }
+  const root = document.documentElement;
+  if (src?.isConnected) src.style.viewTransitionName = 'cover';
+  root.classList.add('nav-vt');
+  let dest = null;
+  const vt = document.startViewTransition(() => {
+    if (src) src.style.viewTransitionName = '';
+    update();
+    dest = src && view.querySelector('.hero > .art');
+    if (dest) dest.style.viewTransitionName = 'cover';
+  });
+  vt.finished.catch(() => {}).finally(() => { root.classList.remove('nav-vt'); if (dest) dest.style.viewTransitionName = ''; });
+}
+function go(v, param = null) {
+  if (route.view === v && route.param === param && !query) return; // already there
+  historyStack.push(here());
+  forwardStack.length = 0; // a new navigation drops the "forward" branch
+  route = { view: v, param };
+  if (query) { query = ''; $('#search').value = ''; }
+  closeNP();
+  navTransition(() => render());
+}
+function travel(from, to) {
+  const target = from.pop();
+  if (!target) return;
+  to.push(here());
+  route = { view: target.view, param: target.param };
+  if (query) { query = ''; $('#search').value = ''; }
+  closeNP();
+  navTransition(() => render(target.scroll));
+}
+const back = () => travel(historyStack, forwardStack);
+const forward = () => travel(forwardStack, historyStack);
+
+function render(scroll = 0, animate = scroll === 0) {
+  closePlMenu();
+  sel.ids.clear();
+  sel.anchor = null;
+  if (['albums', 'artists', 'genres', 'years', 'tracks', 'playlists', 'settings'].includes(route.view)) store.set('route', route);
+  // a playlist page keeps the "Playlists" entry lit (it is that section's own page)
+  const section = route.view === 'playlist' ? 'playlists' : route.view;
+  document.querySelectorAll('#nav a, .sidebar-foot a').forEach((a) => a.classList.toggle('active', a.dataset.view === section));
+  $('#back').disabled = !historyStack.length;
+  $('#forward').disabled = !forwardStack.length;
+  onViewScroll = null;
+  viewTracks = [];
+  let html;
+  deferred.length = 0;
+  deferred.full = false;
+  const token = ++renderToken;
+  if (!lib.roots.length) html = emptyView();
+  else if (query) html = searchView();
+  else html = ({
+    albums: albumsView, artists: artistsView, genres: genresView, years: yearsView, tracks: tracksView,
+    settings: settingsView, album: albumView, artist: artistView, genre: genreView,
+    playlists: playlistsView, playlist: playlistView,
+  }[route.view] || albumsView)(route.param);
+  view.innerHTML = html;
+  stagger(view, animate); // no entrance animation when coming back to a scrolled page or after an edit
+  // restoring a scroll position or jumping to an anchor needs the whole page right away
+  if (scroll > 0 || deferred.full) flushDeferred();
+  else pumpDeferred(token);
+  view.scrollTop = scroll;
+  afterRender?.();
+  afterRender = null;
+  kIdx = -1;
+  if (query) highlightResults();
+  fitHero();
+  markPlaying();
+}
+let afterRender = null;
+
+/* ---- big page titles (album, artist, genre, playlist): two lines at most ----
+   The title keeps its large CSS size whenever it fits in two lines without cutting a word.
+   Otherwise, two tricks before making it small:
+   1. the narrower cut of the typeface (Basement instead of Basement Expanded), which holds
+      far more letters per line at the same size, when it allows a clearly bigger size;
+   2. the largest size that fits (binary search).
+   Below HERO_MIN it is clamped to two lines with an ellipsis. Re-fitted whenever the main
+   view changes width (window, queue panel). */
+/* Cover: when there is room, as tall as the text block next to it (eyebrow to chips), so the
+   two read as one block; never less than its CSS size, never more than 36% of the hero width
+   (the title keeps room). The title is re-fitted to the width left. */
+const HERO_ART_SHARE = 0.36;
+function fitHero() {
+  const art = view.querySelector('.hero > .art');
+  if (art) art.style.width = '';
+  fitHeroTitle();
+  const text = view.querySelector('.hero-text');
+  if (!art || !text) return;
+  const hero = art.parentElement, cs = getComputedStyle(hero);
+  const room = (hero.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)) * HERO_ART_SHARE;
+  const base = art.offsetWidth;
+  const target = Math.floor(Math.min(room, text.offsetHeight));
+  if (target <= base + 2) return;
+  art.style.width = `${target}px`;
+  fitHeroTitle(); // less width for the text: the title may have to shrink, the block may get shorter
+  art.style.width = `${Math.max(base, Math.floor(Math.min(room, text.offsetHeight)))}px`;
+}const HERO_MIN = 24;
+function fitHeroTitle() {
+  const h = view.querySelector('.hero h1');
+  if (!h) return;
+  h.style.fontSize = '';
+  h.classList.remove('clamped', 'narrow');
+  const max = parseFloat(getComputedStyle(h).fontSize);
+  const fits = () => Math.round(h.scrollHeight / parseFloat(getComputedStyle(h).lineHeight)) <= 2 && h.scrollWidth <= h.clientWidth + 1;
+  if (fits()) return;
+  const best = () => { // largest size that fits, HERO_MIN if none
+    let lo = HERO_MIN, hi = max;
+    for (let i = 0; i < 9 && hi - lo > 0.5; i++) {
+      const mid = (lo + hi) / 2;
+      h.style.fontSize = `${mid}px`;
+      if (fits()) lo = mid; else hi = mid;
+    }
+    return Math.floor(lo);
+  };
+  const wide = best();
+  h.classList.add('narrow');
+  h.style.fontSize = '';
+  const narrow = fits() ? max : best();
+  if (narrow < wide * 1.15) h.classList.remove('narrow'); // the expanded cut stays unless the narrow one wins clearly
+  h.style.fontSize = h.classList.contains('narrow') && narrow === max ? '' : `${h.classList.contains('narrow') ? narrow : wide}px`;
+  if (!fits()) h.classList.add('clamped');
+}
+{
+  let w = 0, raf = 0;
+  new ResizeObserver(() => {
+    if (view.clientWidth === w) return;
+    w = view.clientWidth;
+    cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(fitHero);
+  }).observe(view);
+  document.fonts?.ready.then(fitHero); // measured again once the display font is in
+}
+
+/* ---- smooth scroll that stays on target ----
+   Off-screen cards use an estimated size (content-visibility), so the page height changes
+   while scrolling past them: the target position is re-measured every frame, then snapped. */
+function scrollToEl(el, duration = 500) {
+  if (!el) return;
+  const offset = () => el.getBoundingClientRect().top - view.getBoundingClientRect().top - 8;
+  const start = performance.now(), from = view.scrollTop;
+  const step = (now) => {
+    const k = Math.min(1, (now - start) / duration);
+    const e = 1 - Math.pow(1 - k, 3);
+    const target = view.scrollTop + offset(); // current, re-measured target
+    view.scrollTop = from + (target - from) * e;
+    if (k < 1) requestAnimationFrame(step);
+    else requestAnimationFrame(() => { view.scrollTop += offset(); }); // final snap once layout settled
+  };
+  requestAnimationFrame(step);
+}
+
+/* ---- progressive rendering ----
+   Big grids (thousands of albums) are rendered in slices: the first slice (what is on
+   screen) immediately, the rest inserted before a hidden <template class="more"> marker,
+   one slice per task, so navigation never freezes the UI. */
+const deferred = []; // functions returning HTML, in page order
+let renderToken = 0;
+const MORE = '<template class="more"></template>';
+// first slice: at least 1.5 screens of cards, so even a 4K / 5120x1440 window is filled at once
+function chunked(items, toHtml, first = Math.max(72, Math.ceil(screenCapacity() * 1.5)), size = 240) {
+  for (let i = first; i < items.length; i += size) {
+    const part = items.slice(i, i + size);
+    deferred.push(() => part.map(toHtml).join(''));
+  }
+  return items.slice(0, first).map(toHtml).join('') + (items.length > first ? MORE : '');
+}
+function insertSlice(html) {
+  const marker = view.querySelector('template.more');
+  if (!marker) { deferred.length = 0; return; }
+  marker.insertAdjacentHTML('beforebegin', html);
+}
+// once everything is inserted the marker goes away, so ":last-child" rules (bottom spacing) apply
+const removeMarker = () => view.querySelector('template.more')?.remove();
+function flushDeferred() {
+  if (!deferred.length) return;
+  insertSlice(deferred.splice(0).map((f) => f()).join(''));
+  removeMarker();
+}
+function pumpDeferred(token) {
+  if (!deferred.length) return;
+  setTimeout(() => {
+    if (token !== renderToken || !deferred.length) return;
+    insertSlice(deferred.shift()());
+    if (deferred.length) pumpDeferred(token);
+    else removeMarker();
+  }, 0);
+}
+
+// Entrance cascade on the items that are actually on screen (whatever the screen size: a 4K
+// or 5120x1440 window shows ~100 cards), never on the off-screen ones (performance).
+// The whole cascade lasts at most ~0.6 s, however many items are visible.
+const ENTER_SCAN_MAX = 400;   // items examined, in page order
+const ENTER_SPREAD = 600;     // ms between the first and the last item's start
+function stagger(root, animate = true) {
+  root.querySelectorAll('.timeline').forEach((tl) => { let i = 0; for (const el of tl.children) el.style.setProperty('--i', Math.min(i++, 60)); });
+  if (!animate) return;
+  const bottom = view.getBoundingClientRect().bottom;
+  const visible = [];
+  let scanned = 0;
+  outer: for (const parent of root.querySelectorAll('.grid, .genres, .tracklist')) {
+    for (const el of parent.children) {
+      if (++scanned > ENTER_SCAN_MAX) break outer;
+      if (el.tagName === 'TEMPLATE') continue;
+      const top = el.getBoundingClientRect().top;
+      if (top > bottom) break; // items are in reading order: the rest of this list is below the fold
+      visible.push(el);
+    }
+  }
+  const step = Math.min(28, ENTER_SPREAD / Math.max(1, visible.length));
+  visible.forEach((el, k) => { el.classList.add('enter'); el.style.setProperty('--d', `${Math.round(k * step)}ms`); });
+}
+
+// How many album cards fit on screen (grid: 180px min columns, 24px gaps, ~250px rows),
+// used to size the first rendered slice so a large screen is filled at once.
+function screenCapacity() {
+  const w = Math.max(view.clientWidth - 64, 180), h = view.clientHeight || 800;
+  const cols = Math.max(1, Math.floor((w + 24) / (180 + 24)));
+  const rows = Math.ceil(h / 220) + 1;
+  return cols * rows;
+}
+
+/* ================= views ================= */
+// empty pages (no result, empty playlist…): same spirit as the welcome screen, sigle + big title
+function emptyState(title, text, action = '') {
+  return `<div class="empty-state">
+    <img class="es-sigle" data-brand="sigle" src="${brandSrc('sigle')}" alt="" draggable="false">
+    <h2>${title}</h2>${text ? `<p>${text}</p>` : ''}${action}</div>`;
+}
+function emptyView() {
+  return `<div class="empty"><div>
+    <img class="empty-sigle" data-brand="sigle" src="${brandSrc('sigle')}" alt="" draggable="false">
+    <h1>${L('Votre musique,')}<br><em>${L("rien d'autre.")}</em></h1>
+    <p>${L("Choisissez le dossier qui contient votre bibliothèque. K lit les métadonnées de chaque fichier et organise tout par artiste, album, genre et année.")}</p>
+    <button class="btn primary" data-act="add-folder">${ICON.folderPlus} ${L('Choisir un dossier')}</button>
+  </div></div>`;
+}
+
+// Quality badge on album covers: "Hi-Res" (accent) above CD quality, the lossless format
+// name (FLAC, ALAC, WAV…) for CD-quality lossless albums, nothing for lossy ones.
+function qualityBadge(a) {
+  if (a.hires) return `<span class="q-badge hires" title="${esc(a.quality)}">Hi-Res</span>`;
+  if (a.lossless) return `<span class="q-badge" title="${esc(a.quality)}">${esc(a.codec)}</span>`;
+  return '';
+}
+
+function albumCard(a, { showArtist = true, showYear = true } = {}) {
+  const sub = [showArtist ? `<a data-artist="${esc(a.artist)}">${esc(a.artist)}</a>` : null, showYear && a.year ? `<a data-year="${a.year}">${a.year}</a>` : null]
+    .filter(Boolean).join('<span class="dot">·</span>') || `${plural(a.tracks.length, 'titre', 'titres')}`;
+  return `<div class="card" data-album="${a.id}">
+    <div class="art">${art(a.cover, a.title)}${qualityBadge(a)}<button class="play-fab" data-play-album="${a.id}" title="${L('Lire')}">${ICON.play}</button></div>
+    <div class="card-title" title="${esc(a.title)}">${esc(a.title)}</div>
+    <div class="card-sub">${sub}</div></div>`;
+}
+
+function groupKey(a, key) {
+  const letter = (s) => (norm(s).charAt(0).toUpperCase() || '#').replace(/[^A-Z]/, '#');
+  if (key === 'artist') return letter(sortName(a.artist));
+  if (key === 'title') return letter(a.title);
+  if (key === 'year') return a.year ? String(a.year) : L('Sans date');
+  if (key === 'genre') return a.genres[0] || L('Sans genre');
+  return null;
+}
+function groupedGrid(list, key, opts) {
+  const groups = [];
+  for (const a of list) {
+    const g = groupKey(a, key);
+    if (!groups.length || groups[groups.length - 1].k !== g) groups.push({ k: g, items: [] });
+    groups[groups.length - 1].items.push(a);
+  }
+  if (groups.length === 1 && groups[0].k == null) return `<div class="grid">${chunked(list, (a) => albumCard(a, opts))}</div>`;
+  const groupHtml = (g) => `<section class="group"><div class="group-label"><h3>${esc(g.k)}</h3><span>${plural(g.items.length, 'album', 'albums')}</span></div>
+    <div class="grid">${g.items.map((a) => albumCard(a, opts)).join('')}</div></section>`;
+  // whole groups per slice: the first slice holds at least ~72 albums
+  let firstGroups = 0, count = 0;
+  const need = Math.max(72, Math.ceil(screenCapacity() * 1.5));
+  while (firstGroups < groups.length && count < need) count += groups[firstGroups++].items.length;
+  return groups.slice(0, firstGroups).map(groupHtml).join('') + chunked(groups.slice(firstGroups), groupHtml, 0, 1);
+}
+
+function albumsView() {
+  const list = sorted(albums, 'albums');
+  return `<div class="page">
+    <div class="page-head"><h1 class="page-title">${L('Albums')}<span class="count">${nf.format(albums.length)}</span></h1>${sorter('albums')}</div>
+    ${groupedGrid(list, sortState.albums.key)}</div>`;
+}
+
+function artistCard(ar) {
+  return `<div class="card round" data-artist="${esc(ar.name)}">
+    <div class="art">${art(ar.cover, ar.name)}</div>
+    <div class="card-title">${esc(ar.name)}</div>
+    <div class="card-sub">${plural(ar.albums.length, 'album', 'albums')}<span class="dot">·</span>${plural(ar.tracks, 'titre', 'titres')}</div></div>`;
+}
+function artistsView() {
+  return `<div class="page">
+    <div class="page-head"><h1 class="page-title">${L('Artistes')}<span class="count">${nf.format(artists.length)}</span></h1>${sorter('artists')}</div>
+    <div class="grid">${chunked(sorted(artists, 'artists'), artistCard)}</div></div>`;
+}
+
+function genreTile(g) {
+  const uniq = [...new Set(g.albums.map((a) => a.cover).filter(Boolean))];
+  const covers = uniq.length ? Array.from({ length: 9 }, (_, i) => uniq[i % uniq.length]) : [];
+  return `<div class="genre-tile" data-genre="${esc(g.name)}">
+    <div class="mosaic">${covers.map((c) => `<img loading="lazy" src="${thumb(c)}" alt="">`).join('')}</div>
+    <div class="gt"><h4>${esc(g.name)}</h4><p>${plural(g.albums.length, 'album', 'albums')} · ${fmtLong(g.duration)}</p></div></div>`;
+}
+function genresView() {
+  return `<div class="page">
+    <div class="page-head"><h1 class="page-title">${L('Genres')}<span class="count">${nf.format(genres.length)}</span></h1>${sorter('genres')}</div>
+    <div class="genres">${sorted(genres, 'genres').map(genreTile).join('')}</div></div>`;
+}
+
+function yearsView(focusYear) {
+  const ys = [...years.keys()].sort((a, b) => a - b);
+  if (!ys.length) return `<div class="page"><h1 class="page-title">${L('Années')}</h1>${emptyState(L('Aucune date'), L('Aucun album daté dans la bibliothèque.'))}</div>`;
+  const min = ys[0], max = ys[ys.length - 1];
+  const dir = sortState.years.dir;
+  const decades = new Map();
+  for (const y of ys) { const d = Math.floor(y / 10) * 10; (decades.get(d) || decades.set(d, []).get(d)).push(y); }
+  // decade selector: one rounded bar per decade (album count), with its label underneath
+  const albumsIn = (d) => (decades.get(d) || []).reduce((s, y) => s + years.get(y).length, 0);
+  const firstD = Math.floor(min / 10) * 10, lastD = Math.floor(max / 10) * 10;
+  let peak = 1;
+  for (let d = firstD; d <= lastD; d += 10) peak = Math.max(peak, albumsIn(d));
+  const cols = [];
+  for (let d = firstD; d <= lastD; d += 10) {
+    const n = albumsIn(d);
+    cols.push(`<button class="tcol${n ? '' : ' empty'}" data-tip-anchor=".tb" ${n ? `data-jump="d-${d}"` : 'disabled'} title="${n ? L('Années {d} ({n})', { d, n: plural(n, 'album', 'albums') }) : L('Années {d} : aucun album', { d })}">
+      <span class="tbw"><span class="tb" style="height:${n ? 8 + (n / peak) * 92 : 4}%"></span></span>
+      <span class="tl">${d}</span></button>`);
+  }
+  const decadeKeys = [...decades.keys()].sort((a, b) => dir * (a - b));
+  if (focusYear) {
+    deferred.full = true; // the target year must exist before scrolling to it
+    afterRender = () => document.getElementById('y-' + focusYear)?.scrollIntoView({ block: 'start' });
+  }
+  const yearRow = (y) => {
+    const list = years.get(y).sort((a, b) => cmp(sortName(a.artist), sortName(b.artist)));
+    return `<div class="year-row" id="y-${y}"><div class="y">${y}<small>${plural(list.length, 'album', 'albums')}</small></div>
+      <div class="grid">${list.map((a) => albumCard(a, { showYear: false })).join('')}</div></div>`;
+  };
+  // one flat list of decade titles + year rows, rendered progressively (one slice = a few years)
+  const items = [];
+  for (const d of decadeKeys) {
+    items.push({ decade: d });
+    for (const y of decades.get(d).sort((a, b) => dir * (a - b))) items.push({ year: y });
+  }
+  const itemHtml = (it) => (it.decade != null ? `<div class="decade-title" id="d-${it.decade}">${it.decade}s</div>` : yearRow(it.year));
+  return `<div class="page">
+    <div class="page-head"><h1 class="page-title">${L('Années')}<span class="count">${min} – ${max}</span></h1>${sorter('years')}</div>
+    <div class="timeline">${cols.join('')}</div>
+    <div class="years-list">${chunked(items, itemHtml, 6, 4)}</div>
+  </div>`;
+}
+
+/* ---- all tracks: virtualized table ---- */
+/* ---- all tracks: virtualized list ----
+   No header bar: sorting uses the same sorter as the other views, and the
+   column the list is sorted by is highlighted in every row. */
+const COLS = '--cols: minmax(0,2.3fr) minmax(0,1.4fr) minmax(0,1.6fr) 48px minmax(0,1fr) 96px 48px var(--control-sm)';
+function tracksView() {
+  const list = sorted(lib.tracks, 'tracks');
+  viewTracks = list.map((t) => t.id);
+  const H = 48;
+  afterRender = () => {
+    const box = $('#vlist');
+    let last = -1;
+    const draw = () => {
+      const top = view.scrollTop - box.offsetTop;
+      const start = Math.max(0, Math.floor(top / H) - 8);
+      if (start === last) return;
+      last = start;
+      const end = Math.min(list.length, start + Math.ceil(view.clientHeight / H) + 16);
+      let html = '';
+      for (let i = start; i < end; i++) {
+        const t = list[i];
+        html += `<div class="trow" data-track="${t.id}" style="top:${i * H}px">
+          <div class="tt c-title">${t.cover ? `<img src="${thumb(t.cover)}" alt="" loading="lazy">` : '<span class="mini"></span>'}<span>${esc(t.title)}</span></div>
+          <div class="c-artist"><a data-artist="${esc(t.albumArtist)}">${esc(t.artist)}</a></div>
+          <div class="c-album"><a data-album="${t._album.id}">${esc(t.album)}</a></div>
+          <div class="c-year">${t.year ? `<a data-year="${t.year}">${t.year}</a>` : '–'}</div>
+          <div class="c-genre">${t.genre[0] ? `<a data-genre="${esc(t.genre[0])}">${esc(t.genre[0])}</a>` : '–'}</div>
+          <div class="r c-format">${fmtBadge(t)}</div>
+          <div class="r c-duration">${fmtTime(t.duration)}</div>
+          <div class="r c-add">${addBtn(t)}</div></div>`;
+      }
+      box.innerHTML = html;
+      markPlaying();
+      paintSelection();
+    };
+    onViewScroll = draw;
+    draw();
+  };
+  return `<div class="page tracks-page" style="${COLS}" data-sorted="${sortState.tracks.key}">
+    <div class="page-head"><h1 class="page-title">${L('Morceaux')}<span class="count">${nf.format(list.length)}</span></h1>
+      <div class="row-btns">${sorter('tracks')}<button class="btn small" data-act="shuffle-view">${ICON.shuffle} ${L('Aléatoire')}</button></div></div>
+    <div class="vlist" id="vlist" style="height:${list.length * H}px"></div></div>`;
+}
+
+/* ---- album detail ---- */
+function albumKind(a) {
+  if (a.tracks.length <= 3 && a.duration < 1500) return L('Single');
+  if (a.tracks.length <= 7 && a.duration < 1800) return L('EP');
+  return L('Album');
+}
+function trackRows(tracks, { showArtist = null, showDiscs = false } = {}) {
+  let html = '', disc = null;
+  for (const t of tracks) {
+    if (showDiscs && t.disc !== disc) { disc = t.disc; html += `<div class="disc">${ICON.disc} ${L('Disque {n}', { n: disc || 1 })}</div>`; }
+    const sub = showArtist === 'always' || (showArtist && t.artist !== showArtist) ? `<div class="ta">${esc(t.artist)}</div>` : '';
+    html += `<div class="row" data-track="${t.id}">
+      <div class="n"><span class="num">${t.track || '–'}</span><span class="pl" data-play-track="${t.id}">${ICON.play}</span></div>
+      <div class="t"><div class="tt">${esc(t.title)}</div>${sub}</div>
+      <div class="q">${esc(quality(t))}</div>
+      <div class="d">${fmtTime(t.duration)}</div>
+      ${addBtn(t)}</div>`;
+  }
+  return `<div class="tracklist">${html}</div>`;
+}
+// "add to a playlist" button at the end of a track row (shown on hover)
+const addBtn = (t) => `<button class="icon-btn row-btn" data-pl-add="${t.id}" title="${L('Ajouter à une playlist')}">${ICON.listPlus}</button>`;
+function albumView(id) {
+  const a = albumById.get(id);
+  if (!a) return albumsView();
+  viewTracks = a.tracks.map((t) => t.id);
+  const composers = [...new Set(a.tracks.map((t) => t.composer).filter(Boolean))];
+  return `<div class="hero">
+      <div class="hero-bg" style="${a.cover ? `background-image:url('${thumb(a.cover)}')` : ''}"></div>
+      <div class="art" ${a.cover ? `data-zoom="${esc(a.cover)}" title="${L('Agrandir la pochette')}"` : ''}>${art(a.cover, a.title, { full: true })}</div>
+      <div class="hero-text">
+        <div class="eyebrow">${albumKind(a)}</div>
+        <h1>${esc(a.title)}</h1>
+        <div class="by"><a data-artist="${esc(a.artist)}">${esc(a.artist)}</a></div>
+        <div class="facts">${a.year ? `<span><a data-year="${a.year}">${a.year}</a></span>` : ''}<span>${plural(a.tracks.length, 'titre', 'titres')}</span><span>${fmtLong(a.duration)}</span><span>${esc(a.quality)}</span>${a.size ? `<span>${fmtSize(a.size)}</span>` : ''}</div>
+        <div class="chips">${a.hires ? '<span class="chip hi">Hi-Res</span>' : ''}${a.genres.map((g) => `<span class="chip" data-genre="${esc(g)}">${esc(g)}</span>`).join('')}${a.label ? `<span class="chip" style="cursor:default">${esc(a.label)}</span>` : ''}</div>
+      </div></div>
+    <div class="actions">
+      <button class="btn primary" data-act="play-view">${ICON.play} ${L('Lecture')}</button>
+      <button class="btn" data-act="shuffle-view">${ICON.shuffle} ${L('Aléatoire')}</button>
+      <button class="btn" data-act="reveal" data-path="${esc(a.tracks[0].path)}">${ICON.folder} ${L('Dossier')}</button>
+      <button class="btn" data-act="fix-album" data-fix-album="${a.id}" title="${L('Corriger les tags et la pochette de cet album')}">${ICON.wand} ${L('Corriger')}</button>
+    </div>
+    <div class="section">${trackRows(a.tracks, { showArtist: a.artist, showDiscs: a.discs > 1 })}
+      ${composers.length ? `<p class="bio-src" style="margin-top:24px">${L('Composition : {names}', { names: esc(composers.join(', ')) })}</p>` : ''}
+    </div>`;
+}
+
+/* ---- artist detail ---- */
+function artistView(name) {
+  const ar = artistByName.get(name);
+  if (!ar) return artistsView();
+  const all = ar.albums.flatMap((a) => a.tracks);
+  viewTracks = all.map((t) => t.id);
+  const ys = ar.albums.map((a) => a.year).filter(Boolean);
+  const span = ys.length ? (Math.min(...ys) === Math.max(...ys) ? `${ys[0]}` : `${Math.min(...ys)} – ${Math.max(...ys)}`) : null;
+  afterRender = () => loadArtistInfo(name);
+  return `<div class="hero round">
+      <div class="hero-bg" style="${ar.cover ? `background-image:url('${thumb(ar.cover)}')` : ''}"></div>
+      <div class="art">${art(ar.cover, ar.name)}</div>
+      <div class="hero-text">
+        <div class="eyebrow">${L('Artiste')}</div>
+        <h1>${esc(ar.name)}</h1>
+        <div class="facts"><span>${plural(ar.albums.length, 'album', 'albums')}</span><span>${plural(ar.tracks, 'titre', 'titres')}</span><span>${fmtLong(ar.duration)}</span>${span ? `<span>${span}</span>` : ''}</div>
+        <div class="chips" id="artist-chips">${ar.genres.slice(0, 8).map((g) => `<span class="chip" data-genre="${esc(g)}">${esc(g)}</span>`).join('')}</div>
+      </div></div>
+    <div class="actions">
+      <button class="btn primary" data-act="play-view">${ICON.play} ${L('Tout lire')}</button>
+      <button class="btn" data-act="shuffle-view">${ICON.shuffle} ${L('Aléatoire')}</button>
+    </div>
+    <div class="section"><h2>${L('Discographie')}</h2><div class="grid">${ar.albums.map((a) => albumCard(a, { showArtist: false })).join('')}</div></div>
+    <div class="section" id="artist-about"></div>`;
+}
+async function loadArtistInfo(name) {
+  const res = await api.lastfm.artistInfo(name);
+  const info = res.ok && res.data;
+  const box = $('#artist-about');
+  if (!info || !box || route.param !== name) return;
+  const similar = info.similar.map((s) => artistByName.has(s)
+    ? `<span class="chip hi" data-artist="${esc(s)}">${esc(s)}</span>`
+    : `<span class="chip" style="cursor:default">${esc(s)}</span>`).join('');
+  box.innerHTML = `<h2>${L('À propos')}</h2>
+    ${info.bio ? `<p class="bio">${esc(info.bio)}</p>` : ''}
+    <div class="stats-line">
+      <div class="stat"><b>${nf.format(info.listeners)}</b><span>${L('Auditeurs')}</span></div>
+      <div class="stat"><b>${nf.format(info.playcount)}</b><span>${L('Écoutes')}</span></div>
+      ${info.userPlaycount != null ? `<div class="stat"><b>${nf.format(info.userPlaycount)}</b><span>${L('Vos scrobbles')}</span></div>` : ''}
+    </div>
+    ${similar ? `<h2 style="margin-top:30px">${L('Artistes similaires')}</h2><div class="chips">${similar}</div>` : ''}
+    <p class="bio-src">${L('Source : ')}<a href="${esc(info.url)}" target="_blank">Last.fm</a></p>`;
+  const chips = $('#artist-chips');
+  if (chips && info.tags.length) {
+    const have = new Set([...chips.querySelectorAll('.chip')].map((c) => norm(c.textContent)));
+    chips.insertAdjacentHTML('beforeend', info.tags.filter((t) => !have.has(norm(t))).slice(0, 5)
+      .map((t) => genreByName.has(norm(t)) ? `<span class="chip" data-genre="${esc(t)}">${esc(t)}</span>` : `<span class="chip" style="cursor:default;opacity:.6">${esc(t)}</span>`).join(''));
+  }
+}
+
+/* ---- genre detail ---- */
+function genreView(name) {
+  const g = genreByName.get(norm(name));
+  if (!g) return genresView();
+  const list = sorted(g.albums, 'albums');
+  viewTracks = list.flatMap((a) => a.tracks).filter((t) => t.genre.some((x) => norm(x) === norm(name))).map((t) => t.id);
+  const ys = g.albums.map((a) => a.year).filter(Boolean);
+  const topArtists = Object.entries(g.albums.reduce((m, a) => ((m[a.artist] = (m[a.artist] || 0) + a.tracks.length), m), {}))
+    .sort((a, b) => b[1] - a[1]).slice(0, 6).map(([n]) => n);
+  const cover = g.albums.find((a) => a.cover)?.cover;
+  return `<div class="hero">
+      <div class="hero-bg" style="${cover ? `background-image:url('${thumb(cover)}')` : ''}"></div>
+      <div class="hero-text">
+        <div class="eyebrow">${L('Genre')}</div>
+        <h1>${esc(g.name)}</h1>
+        <div class="facts"><span>${plural(g.albums.length, 'album', 'albums')}</span><span>${plural(g.tracks, 'titre', 'titres')}</span><span>${fmtLong(g.duration)}</span>${ys.length ? `<span>${Math.min(...ys)} – ${Math.max(...ys)}</span>` : ''}</div>
+        <div class="chips">${topArtists.map((n) => `<span class="chip" data-artist="${esc(n)}">${esc(n)}</span>`).join('')}</div>
+      </div></div>
+    <div class="actions">
+      <button class="btn primary" data-act="shuffle-view">${ICON.shuffle} ${L('Lecture aléatoire')}</button>
+      <div style="margin-left:auto">${sorter('albums')}</div>
+    </div>
+    <div class="section">${groupedGrid(list, sortState.albums.key)}</div>`;
+}
+
+/* ---- playlists ---- */
+const plTracks = (p) => p.tracks.map((id) => byId.get(id)).filter(Boolean); // files still in the library
+// covers of the first (up to) four different albums of a playlist
+function plCovers(p, max = 4) {
+  const seen = new Set(), out = [];
+  for (const id of p.tracks) {
+    const t = byId.get(id);
+    if (!t?.cover || seen.has(t._album.id)) continue;
+    seen.add(t._album.id);
+    out.push(t.cover);
+    if (out.length === max) break;
+  }
+  return out;
+}
+// playlist artwork: the image chosen for it, else a 2 x 2 mosaic from four albums, else the first
+// cover, else the sigle placeholder
+function plArt(p, { full = false } = {}) {
+  if (p.cover) return art(p.cover, p.name, { full });
+  const c = plCovers(p);
+  if (c.length === 4) return `<div class="pl-mosaic">${c.map((x) => `<img loading="lazy" decoding="async" src="${thumb(x)}" alt="" draggable="false">`).join('')}</div>`;
+  return art(c[0], p.name);
+}
+function plSummary(p) {
+  const ts = plTracks(p);
+  return { ts, duration: ts.reduce((s, t) => s + (t.duration || 0), 0) };
+}
+function playlistCard(p) {
+  const { ts, duration } = plSummary(p);
+  return `<div class="card" data-playlist="${p.id}">
+    <div class="art">${plArt(p)}${ts.length ? `<button class="play-fab" data-play-playlist="${p.id}" title="${L('Lire')}">${ICON.play}</button>` : ''}</div>
+    <div class="card-title" title="${esc(p.name)}">${esc(p.name)}</div>
+    <div class="card-sub">${plural(ts.length, 'titre', 'titres')}${ts.length ? `<span class="dot">·</span>${fmtLong(duration)}` : ''}</div></div>`;
+}
+function playlistsView() {
+  const list = playlists();
+  return `<div class="page">
+    <div class="page-head"><h1 class="page-title">${L('Playlists')}<span class="count">${nf.format(list.length)}</span></h1>
+      <div class="row-btns">${api.playlists ? `<button class="btn small" data-act="pl-import">${ICON.fileUp} ${L('Importer')}</button>` : ''}<button class="btn small primary" data-act="pl-new">${ICON.plus} ${L('Nouvelle playlist')}</button></div></div>
+    ${list.length ? `<div class="grid">${list.map(playlistCard).join('')}</div>`
+      : emptyState(L('Aucune playlist'), L("Aucune playlist pour l'instant. Créez-en une, puis ajoutez des titres avec le bouton {icon} au bout de chaque ligne, ou par clic droit sur un titre.", { icon: ICON.listPlus }), `<button class="btn primary" data-act="pl-new">${ICON.plus} ${L('Nouvelle playlist')}</button>`)}
+  </div>`;
+}
+function playlistRow(t, i, k) {
+  return `<div class="row pl-row" data-track="${t.id}" data-i="${i}">
+    <div class="n"><span class="num">${k + 1}</span><span class="pl" data-play-track="${t.id}">${ICON.play}</span></div>
+    <div class="t">${t.cover ? `<img src="${thumb(t.cover)}" alt="" loading="lazy" draggable="false">` : '<span class="mini"></span>'}
+      <div class="tx"><div class="tt">${esc(t.title)}</div><div class="ta"><a data-artist="${esc(t.albumArtist)}">${esc(t.artist)}</a><span class="sep">—</span><a data-album="${t._album.id}">${esc(t.album)}</a></div></div></div>
+    <div class="q">${esc(quality(t))}</div>
+    <div class="d">${fmtTime(t.duration)}</div>
+    <button class="icon-btn row-btn" data-pl-remove="${i}" title="${L('Retirer de la playlist')}">${ICON.x}</button></div>`;
+}
+function playlistView(id) {
+  const p = getPlaylist(id);
+  if (!p) return playlistsView();
+  // stored index (i) kept on each row: moves and removals act on the stored list
+  const entries = p.tracks.map((tid, i) => ({ t: byId.get(tid), i })).filter((e) => e.t);
+  viewTracks = entries.map((e) => e.t.id);
+  const duration = entries.reduce((s, e) => s + (e.t.duration || 0), 0);
+  const nArtists = new Set(entries.map((e) => e.t.artist)).size;
+  const cover = p.cover || plCovers(p, 1)[0];
+  afterRender = () => bindSortable($('#pl-list'), {
+    rowSel: '.row', scroller: view,
+    onDrop: (a, b) => { moveTrack(p.id, +a.dataset.i, +b.dataset.i); render(view.scrollTop, false); },
+  });
+  const off = entries.length ? '' : 'disabled';
+  // on hover of the artwork: choose an image of one's own, or go back to the cover mosaic
+  const tools = api.playlist ? `<div class="pl-art-tools">
+      <button class="btn small" data-act="pl-cover" data-pl="${p.id}">${ICON.imagePlus} ${p.cover ? L("Changer l'image") : L('Choisir une image')}</button>
+      ${p.cover ? `<button class="icon-btn pl-art-reset" data-act="pl-cover-reset" data-pl="${p.id}" title="${L('Revenir à la mosaïque de pochettes')}">${ICON.mosaic}</button>` : ''}
+    </div>` : '';
+  return `<div class="hero">
+      <div class="hero-bg" style="${cover ? `background-image:url('${thumb(cover)}')` : ''}"></div>
+      <div class="art pl-art">${plArt(p, { full: true })}${tools}</div>
+      <div class="hero-text">
+        <div class="eyebrow">${L('Playlist')}</div>
+        <h1>${esc(p.name)}</h1>
+        <div class="facts"><span>${plural(entries.length, 'titre', 'titres')}</span>${entries.length ? `<span>${fmtLong(duration)}</span><span>${plural(nArtists, 'artiste', 'artistes')}</span>` : ''}</div>
+      </div></div>
+    <div class="actions">
+      <button class="btn primary" data-act="play-view" ${off}>${ICON.play} ${L('Lecture')}</button>
+      <button class="btn" data-act="shuffle-view" ${off}>${ICON.shuffle} ${L('Aléatoire')}</button>
+      <button class="btn" data-act="pl-rename" data-pl="${p.id}">${ICON.pencil} ${L('Renommer')}</button>
+      ${api.playlists ? `<button class="btn" data-act="pl-export" data-pl="${p.id}" ${off}>${ICON.fileDown} ${L('Exporter')}</button>` : ''}
+      <button class="btn" data-act="pl-delete" data-pl="${p.id}">${ICON.trash} ${L('Supprimer')}</button>
+    </div>
+    <div class="section">${entries.length
+      ? `<div class="tracklist pl-list" id="pl-list">${entries.map((e, k) => playlistRow(e.t, e.i, k)).join('')}</div>`
+      : emptyState(L('Playlist vide'), L('Cette playlist est vide. Ajoutez des titres avec le bouton {icon} au bout de chaque ligne (albums, morceaux, recherche), ou par clic droit sur un titre.', { icon: ICON.listPlus }))}
+    </div>`;
+}
+// after a playlist change: refresh the playlist pages in place (same scroll, no entrance animation)
+function refreshPlaylistPages() {
+  if (!query && (route.view === 'playlists' || route.view === 'playlist')) render(view.scrollTop, false);
+}
+function addToPlaylist(pid, ids) {
+  const p = getPlaylist(pid);
+  if (!p) return;
+  const n = addTracks(pid, ids);
+  toast(n ? L('{count} à « {name} »', { count: plural(n, 'titre ajouté', 'titres ajoutés'), name: p.name }) : L('Déjà dans « {name} »', { name: p.name }));
+  refreshPlaylistPages();
+}
+
+/* ---- playlist menu: add to a playlist / create / rename ----
+   One small panel, anchored to a button or opened at the pointer (right click).
+   opts: { ids } add these tracks · { create: true } new playlist · { rename: playlist } */
+let plMenu = null;
+function closePlMenu() {
+  if (!plMenu) return false;
+  const m = plMenu;
+  plMenu = null;
+  m.el.classList.remove('on');
+  m.anchor?.classList.remove('open');
+  m.row?.classList.remove('ctx');
+  document.removeEventListener('pointerdown', m.outside, true);
+  window.removeEventListener('resize', closePlMenu);
+  view.removeEventListener('scroll', closePlMenu);
+  setTimeout(() => m.el.remove(), 200);
+  return true;
+}
+function plThumb(p) {
+  if (p.cover) return `<img class="one" src="${thumb(p.cover)}" alt="" draggable="false">`;
+  const c = plCovers(p);
+  if (c.length === 4) return c.map((x) => `<img src="${thumb(x)}" alt="" draggable="false">`).join('');
+  return c[0] ? `<img class="one" src="${thumb(c[0])}" alt="" draggable="false">` : ICON.playlists;
+}
+function openPlMenu(at, opts) {
+  const anchor = at instanceof Element ? at : null;
+  if (anchor && plMenu?.anchor === anchor) { closePlMenu(); return; } // second click on the same button closes it
+  closePlMenu();
+  const { ids, rename } = opts;
+  const list = ids ? playlists() : [];
+  const title = L(rename ? 'Renommer la playlist' : ids ? 'Ajouter à une playlist' : 'Nouvelle playlist');
+  const el = document.createElement('div');
+  el.className = 'plm';
+  const many = ids && ids.length > 1 ? ` <b>${nf.format(ids.length)}</b>` : '';
+  el.innerHTML = `${ids ? `<div class="plm-acts">
+      <button class="plm-act" data-qact="next">${ICON.listStart}<span>${L('Lire ensuite')}${many}</span></button>
+      <button class="plm-act" data-qact="end">${ICON.listEnd}<span>${L('Ajouter à la file')}${many}</span></button>
+      ${opts.removeFrom ? `<button class="plm-act" data-qact="remove">${ICON.x}<span>${L('Retirer de la playlist')}${many}</span></button>` : ''}
+    </div>` : ''}<div class="plm-head">${title}</div>
+    ${list.length ? `<div class="plm-list">${list.map((p) => {
+      const has = ids.every((id) => p.tracks.includes(id));
+      return `<button class="plm-item${has ? ' has' : ''}" data-pick="${p.id}" ${has ? `title="${L('Déjà dans cette playlist')}"` : ''}>
+        <span class="plm-art${!p.cover && plCovers(p).length === 4 ? ' quad' : ''}">${plThumb(p)}</span>
+        <span class="plm-name">${esc(p.name)}</span>
+        <span class="plm-n">${has ? ICON.check : nf.format(plTracks(p).length)}</span></button>`;
+    }).join('')}</div>` : ''}
+    <form class="plm-new">
+      <input maxlength="80" spellcheck="false" placeholder="${L(rename ? 'Nom de la playlist' : 'Nouvelle playlist…')}" value="${rename ? esc(rename.name) : ''}">
+      <button type="submit" class="icon-btn" title="${L(rename ? 'Renommer' : ids ? 'Créer et ajouter' : 'Créer')}">${rename ? ICON.check : ICON.plus}</button>
+    </form>`;
+  document.body.appendChild(el);
+  // place it under the button (right-aligned) or at the pointer, always inside the window
+  const r = anchor ? anchor.getBoundingClientRect() : { left: at.x, right: at.x, top: at.y, bottom: at.y };
+  const M = 12, w = el.offsetWidth, h = el.offsetHeight;
+  let x = anchor ? r.right - w : r.left;
+  let y = r.bottom + (anchor ? 4 : 2);
+  if (y + h > window.innerHeight - M) y = Math.max(M, r.top - h - (anchor ? 4 : 2));
+  x = Math.min(Math.max(M, x), window.innerWidth - w - M);
+  el.style.left = `${x}px`;
+  el.style.top = `${y}px`;
+  requestAnimationFrame(() => el.classList.add('on'));
+  anchor?.classList.add('open');
+  opts.row?.classList.add('ctx');
+
+  const input = el.querySelector('input');
+  if (!list.length) { input.focus(); if (rename) input.select(); }
+  el.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-qact]');
+    if (a) {
+      e.stopPropagation();
+      closePlMenu();
+      if (a.dataset.qact === 'remove') return removeFromPlaylist(opts.removeFrom, ids);
+      return enqueue(ids, a.dataset.qact === 'next');
+    }
+    const b = e.target.closest('[data-pick]');
+    if (!b) return;
+    e.stopPropagation();
+    closePlMenu();
+    addToPlaylist(b.dataset.pick, ids);
+  });
+  el.querySelector('form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = input.value.trim();
+    if (!name) { input.focus(); return; }
+    closePlMenu();
+    if (rename) { renamePlaylist(rename.id, name); toast(L('Playlist renommée : « {name} »', { name })); refreshPlaylistPages(); return; }
+    const p = createPlaylist(name);
+    if (ids) addToPlaylist(p.id, ids);
+    else { toast(L('Playlist « {name} » créée', { name: p.name })); refreshPlaylistPages(); }
+  });
+  // Escape closes the menu only (the global handler would also clear the search)
+  el.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); closePlMenu(); } });
+  const outside = (e) => { if (!el.contains(e.target) && !(anchor && anchor.contains(e.target))) closePlMenu(); };
+  document.addEventListener('pointerdown', outside, true);
+  window.addEventListener('resize', closePlMenu);
+  view.addEventListener('scroll', closePlMenu, { passive: true });
+  plMenu = { el, anchor, row: opts.row, outside };
+}
+
+/* ---- multi-selection in track lists ----
+   Click = select one row, Ctrl+click = add / remove, Shift+click = range (in the list's order,
+   viewTracks: the whole list, even the rows the virtual list has not drawn). Esc or leaving the
+   page clears it. The row menu and the "add" button then act on every selected track. */
+const sel = { ids: new Set(), anchor: null };
+function paintSelection() {
+  view.querySelectorAll('[data-track]').forEach((r) => r.classList.toggle('sel', sel.ids.has(r.dataset.track)));
+}
+function clearSelection() {
+  if (!sel.ids.size) return false;
+  sel.ids.clear();
+  sel.anchor = null;
+  paintSelection();
+  return true;
+}
+view.addEventListener('click', (e) => {
+  const row = e.target.closest('.row[data-track], .trow[data-track]');
+  if (!row || e.target.closest('a, button, [data-play-track]')) return;
+  const id = row.dataset.track;
+  if (e.shiftKey && sel.anchor) {
+    const a = viewTracks.indexOf(sel.anchor), b = viewTracks.indexOf(id);
+    if (a < 0 || b < 0) return;
+    if (!(e.ctrlKey || e.metaKey)) sel.ids.clear();
+    for (let i = Math.min(a, b); i <= Math.max(a, b); i++) sel.ids.add(viewTracks[i]);
+  } else if (e.ctrlKey || e.metaKey) {
+    if (sel.ids.has(id)) sel.ids.delete(id); else sel.ids.add(id);
+    sel.anchor = id;
+  } else {
+    sel.ids.clear();
+    sel.ids.add(id);
+    sel.anchor = id;
+  }
+  paintSelection();
+});
+// selected ids in list order
+const selectedIds = () => viewTracks.filter((id) => sel.ids.has(id));
+function rowMenuOpts(row) {
+  const id = row.dataset.track;
+  if (!sel.ids.has(id)) { sel.ids.clear(); sel.ids.add(id); sel.anchor = id; paintSelection(); }
+  const ids = sel.ids.size > 1 ? selectedIds() : [id];
+  return { ids, row: row instanceof Element ? row : null, removeFrom: route.view === 'playlist' && !query ? route.param : null };
+}
+function removeFromPlaylist(pid, ids) {
+  const p = getPlaylist(pid);
+  if (!p) return;
+  const drop = new Set(ids);
+  // stored indices, from the end so the earlier ones stay valid
+  for (let i = p.tracks.length - 1; i >= 0; i--) if (drop.has(p.tracks[i])) removeTrackAt(pid, i);
+  clearSelection();
+  toast(L('{count} retirés de « {name} »', { count: plural(ids.length, 'titre', 'titres'), name: p.name }));
+  render(view.scrollTop, false);
+}
+
+/* ---- reorderable lists (playlist page, queue panel): drag a row anywhere ----
+   Pressing a row and moving it by a few pixels lifts it (a plain click, a double click or a click
+   on its links and buttons keeps working). The row follows the pointer, the others slide out of
+   its way; the list scrolls when the pointer nears its top or bottom edge. Dropped = onDrop(). */
+const DRAG_START = 5; // px of movement before a press becomes a drag
+function bindSortable(box, { rowSel, scroller, canDrag = () => true, onDrop }) {
+  if (!box) return;
+  let justDragged = false;
+  box.addEventListener('click', (e) => { if (justDragged) { e.stopPropagation(); e.preventDefault(); } }, true);
+  box.addEventListener('pointerdown', (e) => {
+    const row = e.target.closest(rowSel);
+    if (!row || !box.contains(row) || e.button !== 0 || e.ctrlKey || e.shiftKey || e.metaKey) return;
+    if (e.target.closest('button, a, [data-play-track]') || !canDrag(row)) return;
+    const rows = [...box.querySelectorAll(rowSel)];
+    const from = rows.indexOf(row);
+    const mids = rows.map((r) => r.offsetTop + r.offsetHeight / 2);
+    const h = row.offsetHeight + (parseFloat(getComputedStyle(box).rowGap) || 0);
+    const y0 = e.clientY, s0 = scroller.scrollTop;
+    let lastY = e.clientY, to = from, raf = 0, dragging = false;
+    const paint = () => {
+      const dy = Math.max(mids[0] - mids[from], Math.min(mids[mids.length - 1] - mids[from], lastY - y0 + scroller.scrollTop - s0));
+      row.style.transform = `translateY(${dy}px)`;
+      const c = mids[from] + dy;
+      let best = Infinity;
+      mids.forEach((m, k) => { const d = Math.abs(m - c); if (d < best) { best = d; to = k; } });
+      rows.forEach((r, k) => {
+        if (r === row) return;
+        const sh = from < to && k > from && k <= to ? -h : to < from && k >= to && k < from ? h : 0;
+        r.style.transform = sh ? `translateY(${sh}px)` : '';
+      });
+    };
+    const tick = () => { // auto-scroll near the edges of the scrolling area
+      const vr = scroller.getBoundingClientRect(), edge = 56;
+      const v = lastY < vr.top + edge ? -(vr.top + edge - lastY) / 4 : lastY > vr.bottom - edge ? (lastY - vr.bottom + edge) / 4 : 0;
+      if (v) { scroller.scrollTop += Math.round(v); paint(); }
+      raf = requestAnimationFrame(tick);
+    };
+    const start = (ev) => {
+      dragging = true;
+      try { row.setPointerCapture(ev.pointerId); } catch {}
+      box.classList.add('sorting');
+      document.body.classList.add('grabbing');
+      row.classList.add('lifted');
+      raf = requestAnimationFrame(tick);
+    };
+    const move = (ev) => {
+      lastY = ev.clientY;
+      if (!dragging) { if (Math.abs(lastY - y0) < DRAG_START) return; start(ev); }
+      paint();
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      if (!dragging) return; // a plain click
+      cancelAnimationFrame(raf);
+      justDragged = true;
+      setTimeout(() => { justDragged = false; }, 0);
+      document.body.classList.remove('grabbing');
+      box.classList.remove('sorting');
+      row.classList.remove('lifted');
+      if (to !== from) onDrop(rows[from], rows[to]); // the caller re-renders: rows are already in place
+      else rows.forEach((r) => { r.style.transform = ''; });
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  });
+}
+
+/* ---- search ---- */
+function searchView() {
+  const words = norm(query).split(/\s+/).filter(Boolean);
+  const match = (s) => words.every((w) => s.includes(w));
+  const ar = artists.filter((a) => match(a._s)).slice(0, 12);
+  const al = albums.filter((a) => match(a._s)).sort((a, b) => cmp(sortName(a.artist), sortName(b.artist)) || (a.year || 0) - (b.year || 0)).slice(0, 48);
+  const tr = lib.tracks.filter((t) => match(t._s)).slice(0, 60);
+  const ge = genres.filter((g) => match(norm(g.name))).sort((a, b) => b.albums.length - a.albums.length).slice(0, 12);
+  const pl = playlists().filter((p) => match(norm(p.name))).slice(0, 12);
+  viewTracks = tr.map((t) => t.id);
+  if (!ar.length && !al.length && !tr.length && !ge.length && !pl.length) return `<div class="page">${emptyState(L('Aucun résultat'), L('Rien ne correspond à « {q} » parmi les artistes, albums, playlists, genres et titres.', { q: esc(query) }))}</div>`;
+  return `<div class="page">
+    <h1 class="page-title" style="margin-bottom:30px"><small>${L('Recherche')}</small>« ${esc(query)} »</h1>
+    ${ar.length ? `<div class="section" style="padding:0 0 30px"><h2>${L('Artistes')}</h2><div class="grid">${ar.map(artistCard).join('')}</div></div>` : ''}
+    ${al.length ? `<div class="section" style="padding:0 0 30px"><h2>${L('Albums')}</h2><div class="grid">${al.map((a) => albumCard(a)).join('')}</div></div>` : ''}
+    ${pl.length ? `<div class="section" style="padding:0 0 30px"><h2>${L('Playlists')}</h2><div class="grid">${pl.map(playlistCard).join('')}</div></div>` : ''}
+    ${ge.length ? `<div class="section" style="padding:0 0 30px"><h2>${L('Genres')}</h2><div class="genres">${ge.map(genreTile).join('')}</div></div>` : ''}
+    ${tr.length ? `<div class="section" style="padding:0"><h2>${L('Titres')}</h2>${trackRows(tr, { showArtist: 'always' })}</div>` : ''}
+  </div>`;
+}
+
+/* ---- settings ---- */
+let lfStatus = { configured: false, connected: false };
+let lfAwaitingAuth = false;
+function accentPanel() {
+  const auto = accentSetting() === 'auto';
+  const cur = currentAccent();
+  const isPreset = auto || PRESETS.some(([, hex]) => hex === cur);
+  return `<div class="panel" id="accent-panel">
+      <h2>${L('Apparence')}</h2>
+      <p>${L("Couleur d'accent de l'application : boutons, sélections, logo, sigle… En mode <b>Auto</b>, elle suit la pochette de l'album en cours d'écoute.")}</p>
+      <div class="swatches">
+        <button class="swatch auto ${auto ? 'sel' : ''}" data-accent="auto" style="--sw:${cur}" title="${L('Auto : couleur de la pochette en cours')}">Auto</button>
+        ${PRESETS.map(([name, hex]) => `<button class="swatch ${!auto && hex === cur ? 'sel' : ''}" data-accent="${hex}" style="--sw:${hex}" title="${name}"></button>`).join('')}
+        <button class="swatch custom ${isPreset ? '' : 'sel'}" id="accent-custom" style="--sw:${cur}" title="${L('Couleur personnalisée')}">${icon('plus')}</button>
+      </div>
+      <div class="accent-meta">
+        <span class="accent-chip"></span><code id="accent-hex">${cur.toUpperCase()}</code>
+        ${auto ? `<span class="accent-note">${L('pris sur la pochette en cours')}</span>` : ''}      </div>
+    </div>`;
+}
+function refreshAccentPanel() {
+  const panel = $('#accent-panel');
+  if (!panel) return;
+  panel.outerHTML = accentPanel();
+  bindCustomPicker();
+}
+// "+" swatch: opens the app's own colour picker (live preview while picking)
+function bindCustomPicker() {
+  const btn = $('#accent-custom');
+  btn?.addEventListener('click', () => {
+    openColorPicker(btn, currentAccent(), { onInput: setAccentLive, onClose: refreshAccentPanel });
+  });
+}
+function setAccent(hex) {
+  if (hex === 'auto') { setAccentSetting('auto'); autoAccent(current()); return; }
+  accentBusy = true;
+  transitionAccent(hex, { update: refreshAccentPanel }).finally(() => { accentBusy = false; });
+}
+// Auto mode: accent taken from the playing cover (white for black & white artwork; default lime when
+// nothing plays, the album has no cover or the image cannot be read)
+async function autoAccent(t) {
+  if (accentSetting() !== 'auto') return;
+  const hex = (t?.cover && (await accentFromCover(thumb(t.cover)))) || DEFAULT_ACCENT;
+  if (accentSetting() !== 'auto' || (t && current() !== t)) return; // setting or track changed meanwhile
+  accentBusy = true; // page transitions wait (one view transition at a time)
+  transitionAccent(hex, { save: 'auto', update: refreshAccentPanel }).finally(() => { accentBusy = false; miniSync(); }); // one 1.2 s crossfade, everything at once
+}
+// live preview while dragging in the colour picker, without rebuilding the panel each time
+function setAccentLive(hex) {
+  hex = applyAccent(hex);
+  $('#accent-hex').textContent = hex.toUpperCase();
+  document.querySelectorAll('#accent-panel .swatch').forEach((s) => s.classList.toggle('sel', s.classList.contains('custom')));
+  $('#accent-panel .swatch.custom').style.setProperty('--sw', hex);
+}
+
+/* ---- interface language ---- */
+function langPanel() {
+  return `<div class="panel" id="lang-panel">
+      <h2>${L('Langue')}</h2>
+      <p>${L("Langue de l'interface.")}</p>
+      <div class="sorter lang-switch">${LANGS.map(([k, name]) => `<button data-lang="${k}" class="${getLang() === k ? 'active' : ''}">${name}</button>`).join('')}</div>
+    </div>`;
+}
+// switches the whole interface live: static texts, the page (same scroll), queue, player, now playing
+function applyLanguage(l) {
+  if (l === getLang()) return;
+  setLang(l);
+  api.setLang?.(l);
+  translateStatic(document, setTip);
+  setTip($('#play'), L(audio.paused ? 'Lecture (Espace)' : 'Pause (Espace)'));
+  setTip($('#win-max'), L(document.body.classList.contains('maximized') ? 'Restaurer' : 'Agrandir'));
+  setTip($('#t-dur'), L(showRemaining ? 'Afficher la durée totale' : 'Afficher le temps restant'));
+  $('#lib-stats').title = L('Cliquer pour la statistique suivante');
+  buildIndex(); // names shown for unknown artist / album, stats labels
+  render(view.scrollTop, false);
+  renderQueue();
+  if (npOpen()) renderNP();
+}
+
+function settingsView() {
+  afterRender = () => {
+    refreshLastfmPanel();
+    bindCustomPicker();
+  };
+  return `<div class="page settings">
+    <div class="page-head"><h1 class="page-title">${L('Réglages')}</h1></div>
+    ${accentPanel()}
+    ${langPanel()}
+    <div class="panel">
+      <h2>${L('Bibliothèque')}</h2>
+      <p>${L('Dossiers analysés. Les nouveaux fichiers et les tags modifiés sont détectés à chaque analyse.')}</p>
+      ${lib.roots.map((r) => `<div class="folder">${ICON.folder}<span title="${esc(r)}">${esc(r)}</span><button class="icon-btn sm" data-act="remove-folder" data-path="${esc(r)}" title="${L('Retirer')}">${ICON.x}</button></div>`).join('')}
+      <div class="row-btns" style="margin-top:14px">
+        <button class="btn small" data-act="add-folder">${ICON.folderPlus} ${L('Ajouter un dossier')}</button>
+        <button class="btn small" data-act="rescan">${ICON.refresh} ${L('Réanalyser')}</button>
+      </div>
+    </div>
+    <div class="panel" id="lf-panel"></div>
+  </div>`;
+}
+async function refreshLastfmPanel() {
+  const res = await api.lastfm.status();
+  if (res.ok) lfStatus = res.data;
+  const el = $('#lf-panel');
+  if (!el) return;
+  const s = lfStatus;
+  let body;
+  if (!s.configured) {
+    body = `<p>${L('Créez une clé API sur {link} (le champ « Callback URL » peut rester vide), puis collez la clé et le secret ci-dessous.', { link: '<a href="https://www.last.fm/api/account/create" target="_blank">last.fm/api/account/create</a>' })}</p>
+      <div class="field"><label>${L('Clé API')}</label><input id="lf-key" spellcheck="false" autocomplete="off"></div>
+      <div class="field"><label>${L('Secret partagé')}</label><input id="lf-secret" type="password" spellcheck="false" autocomplete="off"></div>
+      <div class="row-btns"><button class="btn small primary" data-act="lf-save">${L('Enregistrer')}</button></div>`;
+  } else if (!s.connected) {
+    body = lfAwaitingAuth
+      ? `<p>${L("Autorisez K dans la page Last.fm qui vient de s'ouvrir dans votre navigateur, puis revenez ici.")}</p>
+         <div class="row-btns"><button class="btn small primary" data-act="lf-complete">${L("J'ai autorisé l'application")}</button><button class="btn small" data-act="lf-connect">${L('Rouvrir la page')}</button></div>`
+      : `<p>${L('Clé API enregistrée. Connectez votre compte pour activer le scrobbling.')}</p>
+         <div class="row-btns"><button class="btn small primary" data-act="lf-connect">${L('Se connecter à Last.fm')}</button><button class="btn small" data-act="lf-reset">${L('Modifier les clés')}</button></div>`;
+  } else {
+    body = `<div class="lf-user"><span class="lf"></span>${L('Connecté en tant que')} <b>${esc(s.user)}</b></div>
+      <label class="toggle"><input type="checkbox" id="lf-enabled" ${s.enabled ? 'checked' : ''}> ${L('Scrobbler les morceaux écoutés')}</label>
+      ${s.queued ? `<p style="margin-top:12px;color:var(--muted)">${L("{count} d'envoi.", { count: plural(s.queued, 'scrobble en attente', 'scrobbles en attente') })}</p>` : ''}
+      <div class="row-btns" style="margin-top:16px"><a class="btn small" href="https://www.last.fm/user/${encodeURIComponent(s.user)}" target="_blank">${ICON.ext} ${L('Mon profil')}</a><button class="btn small" data-act="lf-disconnect">${L('Déconnecter')}</button></div>`;
+  }
+  el.innerHTML = `<h2>Last.fm</h2>${s.connected ? `<p>${L("Scrobbling, « en cours d'écoute » et biographies d'artistes.")}</p>` : ''}${body}`;
+  $('#lf-enabled')?.addEventListener('change', async (e) => { const r = await api.lastfm.setEnabled(e.target.checked); if (r.ok) lfStatus = r.data; });
+}
+
+/* ================= player ================= */
+// Two audio elements: the one playing ("audio") and a standby one that preloads the next track.
+// When a track ends, the standby element, already buffered, starts at once and the two swap
+// roles: an album plays on without the reload gap between tracks (near-gapless).
+const players = [new Audio(), new Audio()];
+for (const el of players) { el.preload = 'auto'; el.crossOrigin = 'anonymous'; } // crossOrigin: the analyser reads kmp:// audio
+let audio = players[0];
+const standby = () => (audio === players[0] ? players[1] : players[0]);
+// events of the standby element (its preloading) are ignored: only the playing element counts
+const onAudio = (type, fn) => players.forEach((el) => el.addEventListener(type, (e) => { if (el === audio) fn(e); }));
+
+const P = { queue: [], order: [], pos: -1, shuffle: store.get('shuffle', false), repeat: store.get('repeat', 'off') };
+const sc = { played: 0, last: 0, done: false, start: 0 };
+const current = () => (P.pos >= 0 ? byId.get(P.queue[P.order[P.pos]]) : null);
+// recently played tracks (most recent first), shown in the queue panel
+let history = store.get('history', []).filter((x) => typeof x === 'string');
+function pushHistory(id) {
+  if (history[0] === id) return;
+  history = [id, ...history.filter((x) => x !== id)].slice(0, 100);
+  store.set('history', history);
+}
+
+function buildOrder(startIdx) {
+  P.order = P.queue.map((_, i) => i);
+  if (P.shuffle) {
+    for (let i = P.order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [P.order[i], P.order[j]] = [P.order[j], P.order[i]]; }
+    if (startIdx != null) { P.order.splice(P.order.indexOf(startIdx), 1); P.order.unshift(startIdx); }
+    P.pos = 0;
+  } else P.pos = startIdx ?? 0;
+}
+// in order mode the queue itself follows the play order (so turning shuffle off keeps edits)
+function normalizeQueue() {
+  if (P.shuffle) return;
+  P.queue = P.order.map((i) => P.queue[i]);
+  P.order = P.queue.map((_, i) => i);
+}
+function playList(ids, startIdx = 0, { shuffle } = {}) {
+  if (!ids.length) return;
+  if (shuffle != null && shuffle !== P.shuffle) setShuffle(shuffle, false);
+  P.queue = [...ids];
+  buildOrder(shuffle ? null : startIdx);
+  if (shuffle) P.pos = 0;
+  load();
+  setQueueOpen(true);
+}
+// queue state + position in the track, restored at the next launch (paused, same place)
+function saveSession() {
+  if (!P.queue.length) return;
+  store.set('session', { queue: P.queue, order: P.order, pos: P.pos, time: Math.floor(audio.currentTime || 0) });
+}
+// play order position of the track that comes next on its own (null: none), as next(true) decides
+function nextPos() {
+  if (P.repeat === 'one') return null;
+  if (P.pos + 1 < P.order.length) return P.pos + 1;
+  if (P.repeat !== 'off' && !P.shuffle) return 0;
+  return null;
+}
+function preloadNext() {
+  const sb = standby();
+  const np = nextPos();
+  const t = np == null ? null : byId.get(P.queue[P.order[np]]);
+  if (!t) { if (sb.dataset.id) { delete sb.dataset.id; sb.removeAttribute('src'); sb.load(); } return; }
+  if (sb.dataset.id === t.id) return;
+  sb.dataset.id = t.id;
+  sb.src = media(t.path);
+  sb.load();
+}
+// starts the track at P.pos. opts.at: start position (s); opts.restore: launch (no Last.fm, no history)
+function load(autoplay = true, { at = 0, restore = false } = {}) {
+  const t = current();
+  if (!t) return;
+  const sb = standby();
+  if (!at && sb.dataset.id === t.id && sb.readyState >= 2) {
+    // already buffered by the standby element: swap (no reload gap)
+    const old = audio;
+    audio = sb;
+    old.pause();
+    audio.currentTime = 0;
+  } else {
+    audio.src = media(t.path);
+    audio.dataset.id = t.id;
+    if (at) audio.addEventListener('loadedmetadata', () => { audio.currentTime = Math.min(at, (audio.duration || at + 1) - 1); }, { once: true });
+  }
+  if (autoplay) audio.play().catch(() => {});
+  else document.body.classList.add('paused');
+  Object.assign(sc, { played: 0, last: at, done: false, start: Math.floor(Date.now() / 1000) });
+  updateNowPlaying();
+  renderQueue();
+  if (!restore) { api.lastfm.nowPlaying(lfTrack(t)); pushHistory(t.id); }
+  saveSession();
+  preloadNext();
+}
+function next(auto = false) {
+  if (!P.queue.length) return;
+  if (auto && P.repeat === 'one') { audio.currentTime = 0; audio.play(); Object.assign(sc, { played: 0, last: 0, done: false, start: Math.floor(Date.now() / 1000) }); return; }
+  if (P.pos + 1 < P.order.length) P.pos++;
+  else if (P.repeat !== 'off') { if (P.shuffle) buildOrder(null); P.pos = 0; }
+  else { audio.pause(); audio.currentTime = 0; return; }
+  load();
+}
+function prev() {
+  if (audio.currentTime > 3 || P.pos <= 0) { audio.currentTime = 0; return; }
+  P.pos--;
+  load();
+}
+function toggle() {
+  if (!current()) { if (viewTracks.length) playList(viewTracks); return; }
+  audio.paused ? audio.play() : audio.pause();
+}
+function setShuffle(v, keep = true) {
+  P.shuffle = v;
+  store.set('shuffle', v);
+  $('#shuffle').classList.toggle('on', v);
+  if (keep && P.queue.length) {
+    const cur = P.order[P.pos];
+    buildOrder(cur);
+    if (!v) P.pos = cur;
+    renderQueue();
+    saveSession();
+    preloadNext();
+  }
+}
+
+/* ---- queue editing ---- */
+// adds tracks right after the current one ("play next") or at the end of the queue
+function enqueue(ids, playNext) {
+  ids = ids.filter((id) => byId.has(id));
+  if (!ids.length) return;
+  if (!current()) { playList(ids); return; }
+  const base = P.queue.length;
+  P.queue.push(...ids);
+  P.order.splice(playNext ? P.pos + 1 : P.order.length, 0, ...ids.map((_, k) => base + k));
+  normalizeQueue();
+  saveSession();
+  renderQueue();
+  preloadNext();
+  toast(L(playNext ? '{count} à la suite' : '{count} ajoutés à la file', { count: plural(ids.length, 'titre', 'titres') }));
+}
+// moves the entry at play position "from" to position "to"
+function moveInQueue(from, to) {
+  if (from === to || from < 0 || to < 0 || from >= P.order.length || to >= P.order.length) return;
+  const [x] = P.order.splice(from, 1);
+  P.order.splice(to, 0, x);
+  if (from === P.pos) P.pos = to;
+  else if (from < P.pos && to >= P.pos) P.pos--;
+  else if (from > P.pos && to <= P.pos) P.pos++;
+  normalizeQueue();
+  saveSession();
+  renderQueue();
+  preloadNext();
+}
+function removeFromQueue(p) {
+  if (p === P.pos || p < 0 || p >= P.order.length) return; // the playing track stays
+  P.order.splice(p, 1);
+  if (p < P.pos) P.pos--;
+  normalizeQueue();
+  saveSession();
+  renderQueue();
+  preloadNext();
+}
+// a track from the history: inserted right after the current one, then played
+function playFromHistory(id) {
+  if (!byId.has(id)) return;
+  if (!current()) { playList([id]); return; }
+  const base = P.queue.length;
+  P.queue.push(id);
+  P.order.splice(P.pos + 1, 0, base);
+  normalizeQueue();
+  P.pos++;
+  load();
+}
+
+function cycleRepeat() {
+  P.repeat = { off: 'all', all: 'one', one: 'off' }[P.repeat];
+  store.set('repeat', P.repeat);
+  paintRepeat();
+  preloadNext();
+  toast(L({ off: 'Répétition désactivée', all: 'Répéter la file', one: 'Répéter ce titre' }[P.repeat]));
+}
+function paintRepeat() {
+  $('#repeat').classList.toggle('on', P.repeat !== 'off');
+  $('#repeat').classList.toggle('one', P.repeat === 'one');
+}
+const lfTrack = (t) => ({ title: t.title, artist: t.artist, album: t.album, albumArtist: t.albumArtist, duration: t.duration, track: t.track });
+
+onAudio('play', () => { document.body.classList.add('is-playing'); document.body.classList.remove('paused'); navigator.mediaSession.playbackState = 'playing'; setTip($('#play'), L('Pause (Espace)')); miniSync(); });
+onAudio('pause', () => { document.body.classList.remove('is-playing'); document.body.classList.add('paused'); navigator.mediaSession.playbackState = 'paused'; setTip($('#play'), L('Lecture (Espace)')); saveSession(); miniSync(); });
+onAudio('ended', () => next(true));
+onAudio('error', () => {
+  const t = current();
+  if (!t || !audio.src) return;
+  toast(L('Lecture impossible : {title} ({codec})', { title: t.title, codec: codecName(t) }));
+  setTimeout(() => next(true), 600);
+});
+let lastSave = 0;
+onAudio('timeupdate', () => {
+  const t = current();
+  if (!t) return;
+  const d = audio.currentTime - sc.last;
+  if (d > 0 && d < 2) sc.played += d;
+  sc.last = audio.currentTime;
+  if (!dragging) paintProgress(audio.currentTime / (audio.duration || t.duration || 1));
+  $('#t-cur').textContent = fmtTime(audio.currentTime);
+  paintDur();
+  if (Math.abs(audio.currentTime - lastSave) > 5) { lastSave = audio.currentTime; saveSession(); miniSync(); }
+  const dur = audio.duration || t.duration;
+  if (!sc.done && dur > 30 && sc.played >= Math.min(dur / 2, 240)) {
+    sc.done = true;
+    if (lfStatus.connected && lfStatus.enabled) {
+      api.lastfm.scrobble(lfTrack(t), sc.start).then((r) => { if (r.ok) lfStatus = r.data; paintScrobble(); });
+    }
+  }
+});
+onAudio('loadedmetadata', () => {
+  paintDur();
+  const t = current();
+  if (t && !t.duration && isFinite(audio.duration)) t.duration = audio.duration; // tracks whose duration could not be read at scan time
+});
+window.addEventListener('beforeunload', saveSession);
+
+// Time on the right of the progress bar: total duration, or (click to switch, remembered) time remaining
+let showRemaining = store.get('timeRemaining', false);
+function paintDur(at = audio.currentTime) {
+  const t = current();
+  const dur = (isFinite(audio.duration) && audio.duration) || t?.duration || 0;
+  $('#t-dur').textContent = showRemaining ? `-${fmtTime(Math.max(0, dur - (at || 0)))}` : fmtTime(dur);
+}
+$('#t-dur').addEventListener('click', () => {
+  showRemaining = !showRemaining;
+  store.set('timeRemaining', showRemaining);
+  setTip($('#t-dur'), L(showRemaining ? 'Afficher la durée totale' : 'Afficher le temps restant'));
+  paintDur();
+});
+setTip($('#t-dur'), L(showRemaining ? 'Afficher la durée totale' : 'Afficher le temps restant'));
+function paintProgress(r) {
+  r = Math.min(1, Math.max(0, r || 0));
+  $('#seek-fill').style.width = r * 100 + '%';
+  $('#seek-knob').style.left = r * 100 + '%';
+}
+
+// ---- audio analyser: drives the --beat CSS variable (logo glow, now-playing sigle) ----
+const viz = { ctx: null, analyser: null, data: null, raf: 0, lastBeat: 0, logo: null, sigle: null };
+function ensureAudioGraph() {
+  if (viz.ctx) { if (viz.ctx.state === 'suspended') viz.ctx.resume(); return; }
+  try {
+    viz.ctx = new AudioContext();
+    viz.analyser = viz.ctx.createAnalyser();
+    viz.analyser.fftSize = 512;
+    viz.analyser.smoothingTimeConstant = 0.78;
+    for (const el of players) viz.ctx.createMediaElementSource(el).connect(viz.analyser);
+    viz.analyser.connect(viz.ctx.destination);
+    viz.data = new Uint8Array(viz.analyser.frequencyBinCount);
+  } catch (e) { console.warn('audio analyser disabled', e); }
+}
+function vizLoop() {
+  if (!viz.analyser) return;
+  let idle = false;
+  if (audio.paused) {
+    // fade back to rest after a pause, then stop the loop
+    for (let i = 0; i < viz.data.length; i++) viz.data[i] = Math.max(0, viz.data[i] - 6);
+    idle = !viz.data.some((v) => v > 0);
+  } else viz.analyser.getByteFrequencyData(viz.data);
+  let bass = 0;
+  for (let i = 1; i < 8; i++) bass += viz.data[i];
+  const beat = Math.max(0, (bass / (7 * 255) - 0.35) / 0.65);
+  // Performance: --beat is set ONLY on the two elements that use it (setting it on the
+  // document root restyled every node of the page 60 times a second), and only when it
+  // actually changes. The now-playing sigle is skipped while that view is closed.
+  if (Math.abs(beat - viz.lastBeat) > 0.015 || (beat === 0 && viz.lastBeat !== 0)) {
+    viz.lastBeat = beat;
+    const v = beat.toFixed(3);
+    viz.logo ||= $('.brand-logo');
+    viz.logo?.style.setProperty('--beat', v);
+    viz.play ||= $('#play');
+    viz.play?.style.setProperty('--beat', v); // its glow follows the music too
+    if (npOpen()) { viz.sigle ||= $('.np-sigle'); viz.sigle?.style.setProperty('--beat', v); }
+  }
+  if (!idle) viz.raf = requestAnimationFrame(vizLoop);
+}
+onAudio('play', () => { ensureAudioGraph(); cancelAnimationFrame(viz.raf); vizLoop(); });
+
+function updateNowPlaying() {
+  const t = current();
+  if (!t) return;
+  $('#p-title').innerHTML = `<a data-album="${t._album.id}">${esc(t.title)}</a>`;
+  $('#p-sub').innerHTML = `<a data-artist="${esc(t.albumArtist)}">${esc(t.artist)}</a> — <a data-album="${t._album.id}">${esc(t.album)}</a>`;
+  $('#p-cover').style.backgroundImage = t.cover ? `url('${thumb(t.cover)}')` : '';
+  $('#p-quality').innerHTML = fmtBadge(t);
+  paintDur();
+  const amb = $('#ambient');
+  amb.classList.toggle('on', !!t.cover);
+  if (t.cover) $('.ambient-img', amb).style.backgroundImage = `url('${thumb(t.cover)}')`;
+  document.title = `${t.title} — ${t.artist}`;
+  if ('mediaSession' in navigator) setMediaSession(t);
+  autoAccent(t);
+  markPlaying();
+  if ($('#np').classList.contains('open')) renderNP();
+  miniSync();
+}
+
+// Windows media overlay only accepts http/data/blob artwork, so the cover is turned into a blob URL.
+let artworkUrl = null;
+async function setMediaSession(t) {
+  const meta = { title: t.title, artist: t.artist, album: t.album, artwork: [] };
+  navigator.mediaSession.metadata = new MediaMetadata(meta);
+  if (!t.cover) return;
+  try {
+    const blob = await (await fetch(thumb(t.cover))).blob();
+    if (current() !== t) return;
+    if (artworkUrl) URL.revokeObjectURL(artworkUrl);
+    artworkUrl = URL.createObjectURL(blob);
+    navigator.mediaSession.metadata = new MediaMetadata({ ...meta, artwork: [{ src: artworkUrl, sizes: '480x480', type: blob.type }] });
+  } catch {}
+}
+
+function markPlaying() {
+  const t = current();
+  view.querySelectorAll('.playing').forEach((el) => el.classList.remove('playing'));
+  view.querySelectorAll('.row .n .num .eq').forEach((el) => { el.parentElement.textContent = el.parentElement.dataset.n; });
+  if (!t) return;
+  view.querySelectorAll(`[data-track="${t.id}"]`).forEach((el) => {
+    el.classList.add('playing');
+    const num = el.querySelector('.n .num');
+    if (num) { num.dataset.n = num.textContent; num.innerHTML = eq; }
+  });
+}
+
+/* ---- scroll fades: show the top/bottom fade only where there is more content ---- */
+const FADE = '48px';
+function bindScrollFade(el) {
+  const update = () => {
+    const max = el.scrollHeight - el.clientHeight;
+    el.style.setProperty('--fade-top', el.scrollTop > 1 ? FADE : '0px');
+    el.style.setProperty('--fade-bottom', el.scrollTop < max - 1 ? FADE : '0px');
+  };
+  el.addEventListener('scroll', update, { passive: true });
+  new ResizeObserver(update).observe(el);
+  el.refreshFade = () => requestAnimationFrame(update); // call after the content changes
+  update();
+}
+
+/* ---- queue panel (right side) ---- */
+function setQueueOpen(open) {
+  document.body.classList.toggle('queue-open', open);
+  $('#queue-btn').classList.toggle('on', open);
+  store.set('queueOpen', open);
+}
+
+/* ---- queue panel width: drag its left edge (saved), double-click resets ---- */
+const QUEUE_DEFAULT = 344, QUEUE_MIN = 280, QUEUE_MAX = 640;
+const MAIN_MIN = 480; // the main view always keeps at least this much room
+function clampQueueWidth(w) {
+  const max = Math.min(QUEUE_MAX, window.innerWidth - 232 - MAIN_MIN);
+  return Math.round(Math.max(QUEUE_MIN, Math.min(max, w)));
+}
+function setQueueWidth(w, save = false) {
+  w = clampQueueWidth(w);
+  document.documentElement.style.setProperty('--queue', `${w}px`);
+  if (save) store.set('queueW', w);
+  return w;
+}
+function initQueueResize() {
+  setQueueWidth(store.get('queueW', QUEUE_DEFAULT));
+  const handle = $('#q-resize');
+  handle.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    try { handle.setPointerCapture(e.pointerId); } catch {}
+    document.body.classList.add('resizing');
+    const startX = e.clientX, startW = $('#queue').getBoundingClientRect().width;
+    let w = startW, raf = 0;
+    const move = (ev) => {
+      w = startW + (startX - ev.clientX); // dragging left widens the panel
+      if (!raf) raf = requestAnimationFrame(() => { raf = 0; w = setQueueWidth(w); });
+    };
+    const up = () => {
+      cancelAnimationFrame(raf);
+      setQueueWidth(w, true);
+      document.body.classList.remove('resizing');
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      handle.removeEventListener('pointercancel', up);
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+    handle.addEventListener('pointercancel', up);
+  });
+  handle.addEventListener('dblclick', () => setQueueWidth(QUEUE_DEFAULT, true));
+  // keep the main view usable when the window gets smaller
+  window.addEventListener('resize', () => setQueueWidth(store.get('queueW', QUEUE_DEFAULT)));
+}
+let qTab = 'queue'; // queue panel: "queue" (what comes next) or "history"
+function renderQueue() {
+  const head = $('#q-head'), list = $('#q-list');
+  const t = current();
+  if (!t || !P.queue.length) { head.innerHTML = ''; list.innerHTML = ''; return; }
+  const tracks = P.queue.map((id) => byId.get(id));
+  const album = tracks.every((x) => x._album === tracks[0]._album) ? tracks[0]._album : null;
+  const curIdx = P.order[P.pos];
+  const total = tracks.reduce((s, x) => s + (x.duration || 0), 0);
+  const ref = album || t._album;
+  const pad = (n) => String(n).padStart(2, '0');
+  // Header: a big track counter ("02 / 12") instead of a text label
+  head.innerHTML = `
+    <div class="q-top">
+      <div class="q-count"><b>${pad(P.pos + 1)}</b><span>/${pad(P.order.length)}</span></div>
+      <div class="sorter q-tabs"><button data-qtab="queue" class="${qTab === 'queue' ? 'active' : ''}">${L('À venir')}</button><button data-qtab="history" class="${qTab === 'history' ? 'active' : ''}">${L('Historique')}</button></div>
+    </div>
+    <div class="q-album">
+      ${ref.cover ? `<img src="${thumb(ref.cover)}" alt="" data-album="${ref.id}">` : '<span class="mini"></span>'}
+      <div class="t">
+        <h3 data-album="${ref.id}">${esc(album ? album.title : t.album)}</h3>
+        <div class="a"><a data-artist="${esc(ref.artist)}">${esc(ref.artist)}</a></div>
+        <div class="m">${[album?.year, plural(tracks.length, 'titre', 'titres'), fmtLong(total)].filter(Boolean).join(' / ')}</div>
+      </div>
+      ${album ? `<button class="icon-btn q-fix" data-act="fix-album" data-fix-album="${album.id}" title="${L('Corriger les tags et la pochette')}">${ICON.wand}</button>` : ''}
+    </div>`;
+
+  let html;
+  if (qTab === 'history') {
+    const items = history.map((id) => byId.get(id)).filter(Boolean);
+    html = items.length ? items.map((x) => `<div class="q-row q-hist" data-hist="${x.id}">
+      <div class="q-n"><span class="num">${x.cover ? `<img src="${thumb(x.cover)}" alt="" loading="lazy">` : '<span class="mini"></span>'}</span><span class="pl">${ICON.play}</span></div>
+      <div class="q-t"><div>${esc(x.title)}</div><div>${esc(x.artist)}</div></div>
+      <div class="q-end"><span class="q-d">${fmtTime(x.duration)}</span></div></div>`).join('')
+      : `<p class="q-empty">${L('Rien d\'écouté pour l\'instant.')}</p>`;
+    list.innerHTML = html;
+    list.refreshFade?.();
+    return;
+  }
+  // rows in PLAY order (with shuffle too): what is listed is what comes next.
+  // Long queues (e.g. the whole library shuffled) only show what comes around the current track.
+  const from = P.order.length > 400 ? Math.max(0, P.pos - 10) : 0;
+  const to = P.order.length > 400 ? Math.min(P.order.length, P.pos + 300) : P.order.length;
+  const discs = album && album.discs > 1 && !P.shuffle;
+  html = '';
+  let disc = null;
+  for (let p = from; p < to; p++) {
+    const i = P.order[p];
+    const x = tracks[i];
+    if (discs && x.disc !== disc) { disc = x.disc; html += `<div class="q-disc">${L('Disque {n}', { n: disc || 1 })}</div>`; }
+    const cls = p === P.pos ? 'now' : p < P.pos ? 'past' : '';
+    const num = p === P.pos ? eq : album && !P.shuffle ? x.track || '–' : p + 1;
+    const sub = !album || x.artist !== album.artist ? `<div>${esc(x.artist)}</div>` : '';
+    html += `<div class="q-row ${cls}" data-qidx="${i}" data-p="${p}">
+      <div class="q-n"><span class="num">${num}</span><span class="pl">${ICON.play}</span></div>
+      <div class="q-t"><div>${esc(x.title)}</div>${sub}</div>
+      <div class="q-end"><span class="q-d">${fmtTime(x.duration)}</span>${p === P.pos ? '' : `<button class="q-x" data-q-remove="${p}" title="${L('Retirer de la file')}">${ICON.x}</button>`}</div></div>`;
+  }
+  list.innerHTML = html;
+  list.querySelector('.q-row.now')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  list.refreshFade?.();
+}
+
+/* ---- mini player + taskbar buttons ----
+   A small always-on-top window (mini.html) shows the cover, title and transport buttons; the
+   main process relays its commands here and this window's state there. The same state drives
+   the previous / play / next buttons of the Windows taskbar preview. */
+let miniOpen = false;
+function miniSync() {
+  if (!api.mini) return;
+  const t = current();
+  api.mini.state(t ? {
+    title: t.title, artist: t.artist, album: t.album, cover: t.cover ? thumb(t.cover) : null,
+    playing: !audio.paused, time: audio.currentTime || 0, duration: (isFinite(audio.duration) && audio.duration) || t.duration || 0,
+    accent: getComputedStyle(document.documentElement).getPropertyValue('--lime').trim(),
+    tips: { prev: L('Précédent'), play: L('Lecture (Espace)'), pause: L('Pause (Espace)'), next: L('Suivant'), restore: L('Agrandir le lecteur'), close: L('Fermer') },
+  } : null);
+}
+// taskbar icons: drawn from the app's own pictograms (white), as PNG data for the main process
+async function thumbIcons() {
+  const draw = (name, solid) => new Promise((resolve) => {
+    const svg = icon(name, solid ? 'solid' : '').replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" ')
+      .replace('class="', 'style="fill:' + (solid ? '#fff' : 'none') + ';stroke:#fff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round" class="');
+    const img = new Image();
+    img.onload = () => { const c = document.createElement('canvas'); c.width = c.height = 32; c.getContext('2d').drawImage(img, 0, 0, 32, 32); resolve(c.toDataURL('image/png')); };
+    img.onerror = () => resolve(null);
+    img.src = 'data:image/svg+xml,' + encodeURIComponent(svg);
+  });
+  return { prev: await draw('prev'), play: await draw('play', true), pause: await draw('pause', true), next: await draw('next') };
+}
+function initMini() {
+  if (!api.mini) { $('#mini-btn').hidden = true; return; }
+  api.mini.onCmd((c, arg) => {
+    if (c === 'toggle') toggle();
+    else if (c === 'prev') prev();
+    else if (c === 'next') next();
+    else if (c === 'seek' && audio.duration) audio.currentTime = arg * audio.duration;
+    else if (c === 'sync') miniSync();
+  });
+  api.mini.onOpen((open) => { miniOpen = open; $('#mini-btn').classList.toggle('on', open); if (open) miniSync(); });
+  thumbIcons().then((icons) => { api.mini.thumbIcons(icons); miniSync(); });
+  $('#mini-btn').addEventListener('click', () => (miniOpen ? api.mini.close() : api.mini.open()));
+}
+
+/* ---- now playing overlay ---- */
+const npOpen = () => $('#np').classList.contains('open');
+function openNP() {
+  if (!current()) return;
+  renderNP();
+  $('#np').classList.add('open');
+  $('#np').setAttribute('aria-hidden', 'false');
+  document.body.classList.add('np-open');
+}
+function closeNP() {
+  $('#np').classList.remove('open');
+  $('#np').setAttribute('aria-hidden', 'true');
+  document.body.classList.remove('np-open');
+}
+
+/* ---- window drag area over the now-playing overlay ----
+   Chromium (Electron) only collects the window's drag regions (-webkit-app-region) after a layout.
+   The overlay slides in and out with a transform and changes its visibility, which cause no layout:
+   the drag regions stayed those of the previous state, so the top of the window could not be used
+   to move it. A tiny layout change once each slide has ended makes them current again. */
+const dragNudge = document.createElement('div');
+dragNudge.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;pointer-events:none';
+document.body.appendChild(dragNudge);
+const refreshDragRegions = () => { dragNudge.style.width = dragNudge.style.width ? '' : '1px'; };
+$('#np').addEventListener('transitionend', (e) => {
+  if (e.target === $('#np') && (e.propertyName === 'transform' || e.propertyName === 'visibility')) refreshDragRegions();
+});
+// The top band of the overlay moves the window itself (main process follows the cursor), since the
+// native drag region is not reliable over the sliding overlay. Double click = maximize / restore.
+if (api.win?.dragStart) {
+  const band = $('.np-drag');
+  band.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    try { band.setPointerCapture(e.pointerId); } catch {}
+    api.win.dragStart();
+  });
+  const end = () => api.win.dragEnd();
+  band.addEventListener('pointerup', end);
+  band.addEventListener('pointercancel', end);
+  band.addEventListener('lostpointercapture', end);
+  band.addEventListener('dblclick', () => api.win.toggleMaximize());
+}
+
+/* ---- per-album tag fixing ---- */
+function fixAlbum(album) {
+  if (!album) return;
+  openFixer(album, {
+    api, esc, thumb, toast, fmtTime, bindScrollFade, overlayScrollbar,
+    onDone(newLib, firstPath) {
+      lib = newLib;
+      buildIndex();
+      // the album may have been renamed: follow it to its new page
+      const t = lib.tracks.find((x) => x.path === firstPath);
+      const renamed = t && byId.get(t.id)?._album;
+      if (renamed && route.view === 'album') route.param = renamed.id;
+      render(view.scrollTop);
+      if (current()) { updateNowPlaying(); renderQueue(); }
+    },
+  });
+}
+
+/* ---- full-size cover viewer ---- */
+function openLightbox(cover) {
+  closeLightbox();
+  const box = document.createElement('div');
+  box.className = 'lightbox';
+  box.innerHTML = `<img src="${media(cover)}" alt=""><span class="lb-hint">${L('Cliquer ou Échap pour fermer')}</span>`;
+  box.addEventListener('click', closeLightbox);
+  document.body.appendChild(box);
+  requestAnimationFrame(() => box.classList.add('open'));
+}
+function closeLightbox() {
+  const box = $('.lightbox');
+  if (!box) return false;
+  box.classList.remove('open');
+  setTimeout(() => box.remove(), 300);
+  return true;
+}
+function paintScrobble() {
+  const el = $('#np-scrobble');
+  if (!el) return;
+  const t = current();
+  if (!lfStatus.connected || !lfStatus.enabled) { el.remove(); return; }
+  const dur = audio.duration || t.duration;
+  el.classList.toggle('done', sc.done);
+  el.innerHTML = `<span class="lf"></span>${sc.done ? L('Scrobblé sur Last.fm') : dur > 30 ? L("Scrobble à {time} d'écoute", { time: fmtTime(Math.min(dur / 2, 240)) }) : L('Trop court pour être scrobblé')}`;
+}
+function renderNP() {
+  const t = current();
+  if (!t) return;
+  const a = t._album;
+  $('#np-cover').src = t.cover ? media(t.cover) : '';
+  $('.np-bg').style.backgroundImage = t.cover ? `url('${thumb(t.cover)}')` : '';
+  $('#np-vinyl-label').style.backgroundImage = t.cover ? `url('${thumb(t.cover)}')` : '';
+  const words = `<span>${esc(t.artist)} — ${esc(t.title)}</span>`;
+  $('#np-marquee').innerHTML = words.repeat(4);
+  const ch = (n) => (n === 1 ? L('Mono') : n === 2 ? L('Stéréo') : n ? L('{n} canaux', { n }) : null);
+  // Hi-fi spec strip: the audio figures in big type, no boxes
+  const specs = [
+    [codecName(t), '', t.lossless ? L('Sans perte') : L('Compressé')],
+    t.bitDepth && [t.bitDepth, 'bit', L('Résolution')],
+    t.sampleRate && [(t.sampleRate / 1000).toLocaleString(locale()), 'kHz', L('Échantillonnage')],
+    t.bitrate && [nf.format(t.bitrate), 'kb/s', L('Débit')],
+  ].filter(Boolean);
+  // Everything else as labelled pills (some of them link somewhere)
+  const pills = [
+    ['Piste', t.track ? `${t.track}${t.trackOf ? ' / ' + t.trackOf : ''}` : null],
+    ['Disque', t.discOf > 1 || a.discs > 1 ? `${t.disc}${t.discOf ? ' / ' + t.discOf : ''}` : null],
+    ['Durée', fmtTime(t.duration)],
+    ['Canaux', ch(t.channels)],
+    ...t.genre.map((g) => ['Genre', g, `data-genre="${esc(g)}"`]),
+    ['Année', t.year, t.year ? `data-year="${t.year}"` : ''],
+    ['Édition', t.releaseYear && t.releaseYear !== t.year ? t.releaseYear : null],
+    ['Compositeur', t.composer],
+    ['Label', t.label],
+    ['BPM', t.bpm ? Math.round(t.bpm) : null],
+    ['Tonalité', t.key],
+    ['Taille', fmtSize(t.size)],
+  ].filter(([, v]) => v != null && v !== '').map(([k, v, attr]) => [L(k), v, attr]);
+  const upcoming = [];
+  for (let i = P.pos + 1; i < P.order.length && upcoming.length < 8; i++) upcoming.push(byId.get(P.queue[P.order[i]]));
+  $('#np-info').innerHTML = `
+    <div class="eyebrow">${L('En cours de lecture')}</div>
+    <h1 style="margin-top:12px">${esc(t.title)}</h1>
+    <div class="np-meta">
+      <div class="np-meta-t">
+        <div class="by"><a data-artist="${esc(t.albumArtist)}">${esc(t.artist)}</a></div>
+        <div class="alb"><a data-album="${a.id}">${esc(t.album)}</a>${t.year ? ` · <a data-year="${t.year}">${t.year}</a>` : ''}</div>
+      </div>
+      <button class="icon-btn np-fix" data-act="fix-album" data-fix-album="${a.id}" title="${L('Corriger les tags et la pochette de cet album')}">${ICON.wand}</button>
+    </div>
+    <div class="specs${isHiRes(t) ? ' hires' : ''}">${specs.map(([v, u, k]) => `<div class="spec"><div class="spec-v">${esc(v)}${u ? `<small>${u}</small>` : ''}</div><div class="spec-k">${k}</div></div>`).join('')}</div>
+    <div class="pills">${pills.map(([k, v, attr]) => `<span class="pill${attr ? ' link' : ''}" ${attr || ''}><i>${k}</i>${esc(v)}</span>`).join('')}</div>
+    <div class="np-tools">
+      <button class="np-file" data-act="reveal" data-path="${esc(t.path)}" title="${L("Afficher dans l'explorateur")}">${icon('folder')}<span>${esc(t.path)}</span></button>
+    </div>
+    ${lfStatus.connected && lfStatus.enabled ? '<div class="scrobble-state" id="np-scrobble"></div>' : ''}
+    ${upcoming.length ? `<div class="np-queue"><h3>${L('À suivre')}</h3>${upcoming.map((u, i) => `<div class="qrow" data-qjump="${P.pos + 1 + i}">
+      ${u.cover ? `<img src="${thumb(u.cover)}" alt="">` : '<span class="mini"></span>'}
+      <div class="t"><div>${esc(u.title)}</div><div>${esc(u.artist)}</div></div><div class="d">${fmtTime(u.duration)}</div></div>`).join('')}</div>` : ''}`;
+  paintScrobble();
+  $('#np-info').refreshFade?.();
+}
+
+/* ================= interactions ================= */
+document.addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-pl-add],[data-pl-remove],[data-play-playlist],[data-playlist],[data-lang],[data-accent],[data-q-remove],[data-qtab],[data-zoom],[data-play-album],[data-play-track],[data-act],[data-sort],[data-sortdir],[data-jump],[data-qjump],[data-album],[data-artist],[data-genre],[data-year],[data-view],a[target=_blank]');
+  if (!el) return;
+  const d = el.dataset;
+  if (el.matches('a[target=_blank]')) return; // handled by the main process (opens the browser)
+  e.preventDefault();
+  e.stopPropagation();
+  if (d.plAdd) return openPlMenu(el, rowMenuOpts(el.closest('[data-track]') || { dataset: { track: d.plAdd } }));
+  if (d.plRemove != null) {
+    const p = getPlaylist(route.param);
+    if (!p) return;
+    removeTrackAt(p.id, +d.plRemove);
+    toast(L('Retiré de « {name} »', { name: p.name }));
+    return render(view.scrollTop, false);
+  }
+  if (d.playPlaylist) { const p = getPlaylist(d.playPlaylist); if (p) playList(plTracks(p).map((t) => t.id), 0, { shuffle: false }); return; }
+  if (d.playlist) return go('playlist', d.playlist);
+  if (d.lang) return applyLanguage(d.lang);
+  if (d.accent) return setAccent(d.accent);
+  if (d.zoom) return openLightbox(d.zoom);
+  if (d.qRemove != null) return removeFromQueue(+d.qRemove);
+  if (d.qtab) { qTab = d.qtab; return renderQueue(); }
+  if (d.playAlbum) { const a = albumById.get(d.playAlbum); playList(a.tracks.map((t) => t.id), 0, { shuffle: false }); return; }
+  if (d.playTrack) { playList(viewTracks, Math.max(0, viewTracks.indexOf(d.playTrack))); return; }
+  if (d.qjump) { P.pos = +d.qjump; load(); return; }
+  if (d.sort) {
+    const [kind, key] = d.sort.split(':');
+    const s = sortState[kind];
+    if (s.key === key && kind === 'tracks') s.dir *= -1; else { s.key = key; if (kind !== 'tracks') s.dir = ['added', 'count', 'albums', 'tracks', 'duration'].includes(key) ? -1 : 1; else s.dir = 1; }
+    store.set('sort', sortState);
+    render(kind === 'tracks' ? 0 : view.scrollTop);
+    return;
+  }
+  if (d.sortdir) { sortState[d.sortdir].dir *= -1; store.set('sort', sortState); render(); return; }
+  if (d.jump) { flushDeferred(); scrollToEl(document.getElementById(d.jump.startsWith('d-') ? d.jump : 'y-' + d.jump)); return; }
+  if (d.view) { go(d.view); return; }
+  if (d.act) return action(d.act, el);
+  if (d.album) { navSource = el.closest('.card')?.querySelector('.art') || null; return go('album', d.album); }
+  if (d.artist) return artistByName.has(d.artist) ? go('artist', d.artist) : null;
+  if (d.genre) return go('genre', d.genre);
+  if (d.year) return go('years', +d.year);
+});
+view.addEventListener('dblclick', (e) => {
+  const row = e.target.closest('[data-track]');
+  if (!row || e.target.closest('button')) return; // a double click on a row's buttons does not play it
+  playList(viewTracks, Math.max(0, viewTracks.indexOf(row.dataset.track)));
+});
+view.addEventListener('scroll', () => onViewScroll?.(), { passive: true });
+// right click on a track (any list, the queue included): add it to a playlist
+view.addEventListener('contextmenu', (e) => {
+  const row = e.target.closest('[data-track]');
+  if (row) {
+    e.preventDefault();
+    openPlMenu({ x: e.clientX, y: e.clientY }, rowMenuOpts(row));
+    return;
+  }
+  // right click on an album cover: the whole album
+  const card = e.target.closest('.card[data-album]');
+  const a = card && albumById.get(card.dataset.album);
+  if (a) { e.preventDefault(); openPlMenu({ x: e.clientX, y: e.clientY }, { ids: a.tracks.map((t) => t.id), row: card }); }
+});
+$('#q-list').addEventListener('contextmenu', (e) => {
+  const row = e.target.closest('[data-qidx]');
+  const id = row && P.queue[+row.dataset.qidx];
+  if (!id) return;
+  e.preventDefault();
+  openPlMenu({ x: e.clientX, y: e.clientY }, { ids: [id], row });
+});
+
+async function action(act, el) {
+  switch (act) {
+    case 'queue-close': return setQueueOpen(false);
+    case 'fix-album': return fixAlbum(albumById.get(el.dataset.fixAlbum));
+    case 'play-view': return playList(viewTracks, 0, { shuffle: false });
+    case 'shuffle-view': return playList(viewTracks, 0, { shuffle: true });
+    case 'reveal': return api.reveal(el.dataset.path);
+    case 'pl-new': return openPlMenu(el, { create: true });
+    case 'pl-export': {
+      const p = getPlaylist(el.dataset.pl);
+      if (!p) return;
+      const entries = plTracks(p).map((t) => ({ path: t.path, duration: t.duration, artist: t.artist, title: t.title }));
+      const r = await api.playlists.exportM3u(p.name, entries);
+      if (!r.ok) return toast(r.error);
+      if (r.data) toast(L('Playlist exportée'));
+      return;
+    }
+    case 'pl-import': {
+      const r = await api.playlists.importM3u();
+      if (!r.ok) return toast(r.error);
+      if (!r.data) return; // cancelled
+      // the playlist's files matched to the library (paths compared without case, like Windows)
+      const byPath = new Map(lib.tracks.map((t) => [t.path.toLowerCase(), t.id]));
+      const ids = r.data.paths.map((x) => byPath.get(x.toLowerCase())).filter(Boolean);
+      const missing = r.data.paths.length - ids.length;
+      const p = createPlaylist(r.data.name);
+      addTracks(p.id, ids);
+      toast(missing ? L('{count} importés, {missing} introuvables dans la bibliothèque', { count: plural(ids.length, 'titre', 'titres'), missing: nf.format(missing) })
+        : L('{count} importés', { count: plural(ids.length, 'titre', 'titres') }));
+      return go('playlist', p.id);
+    }
+    case 'pl-cover': {
+      const p = getPlaylist(el.dataset.pl);
+      if (!p) return;
+      const r = await api.playlist.pickCover(p.id);
+      if (!r.ok) return toast(L('Image impossible à importer : {error}', { error: r.error }));
+      if (!r.data) return; // cancelled
+      const old = setPlaylistCover(p.id, r.data);
+      if (old) api.playlist.removeCover(old);
+      toast(L('Image de la playlist mise à jour'));
+      return refreshPlaylistPages();
+    }
+    case 'pl-cover-reset': {
+      const p = getPlaylist(el.dataset.pl);
+      if (!p) return;
+      const old = setPlaylistCover(p.id, null);
+      if (old) api.playlist.removeCover(old);
+      toast(L('Mosaïque de pochettes rétablie'));
+      return refreshPlaylistPages();
+    }
+    case 'pl-rename': { const p = getPlaylist(el.dataset.pl); return p && openPlMenu(el, { rename: p }); }
+    case 'pl-delete': {
+      const p = getPlaylist(el.dataset.pl);
+      if (!p) return;
+      // two steps: the first click turns the button into a confirmation (for 3 s)
+      if (!el.classList.contains('confirm')) {
+        el.classList.add('confirm');
+        el.innerHTML = `${ICON.trash} ${L('Confirmer la suppression')}`;
+        setTimeout(() => { if (el.isConnected) { el.classList.remove('confirm'); el.innerHTML = `${ICON.trash} ${L('Supprimer')}`; } }, 3000);
+        return;
+      }
+      deletePlaylist(p.id);
+      if (p.cover) api.playlist?.removeCover(p.cover);
+      toast(L('Playlist « {name} » supprimée', { name: p.name }));
+      route = { view: 'playlists' }; // replaces the deleted playlist's page (no history entry)
+      return render();
+    }
+    case 'add-folder': { const r = await api.addFolder(); if (r) { lib = r; buildIndex(); render(); } return; }
+    case 'rescan': lib = await api.rescan(); buildIndex(); render(); return toast(L('Bibliothèque à jour'));
+    case 'remove-folder': lib = await api.removeFolder(el.dataset.path); buildIndex(); return render();
+    case 'lf-save': {
+      const key = $('#lf-key').value.trim(), secret = $('#lf-secret').value.trim();
+      if (!key || !secret) return toast(L('Clé et secret requis'));
+      const r = await api.lastfm.setCredentials(key, secret);
+      if (r.ok) lfStatus = r.data;
+      return refreshLastfmPanel();
+    }
+    case 'lf-reset': { const r = await api.lastfm.setCredentials('', ''); if (r.ok) lfStatus = r.data; return refreshLastfmPanel(); }
+    case 'lf-connect': {
+      const r = await api.lastfm.beginAuth();
+      if (!r.ok) return toast(L('Last.fm : {error}', { error: r.error }));
+      lfAwaitingAuth = true;
+      return refreshLastfmPanel();
+    }
+    case 'lf-complete': {
+      const r = await api.lastfm.completeAuth();
+      if (!r.ok) return toast(L("Autorisation non confirmée — validez d'abord sur Last.fm"));
+      lfAwaitingAuth = false;
+      lfStatus = r.data;
+      toast(L('Connecté à Last.fm : {user}', { user: r.data.user }));
+      return refreshLastfmPanel();
+    }
+    case 'lf-disconnect': { const r = await api.lastfm.disconnect(); if (r.ok) lfStatus = r.data; return refreshLastfmPanel(); }
+  }
+}
+
+// custom window controls (the browser preview has no window to drive: hide them there)
+if (api.win) {
+  $('#win-min').addEventListener('click', () => api.win.minimize());
+  $('#win-max').addEventListener('click', () => api.win.toggleMaximize());
+  $('#win-close').addEventListener('click', () => api.win.close());
+  api.win.onState(({ maximized }) => {
+    document.body.classList.toggle('maximized', maximized);
+    setTip($('#win-max'), L(maximized ? 'Restaurer' : 'Agrandir'));
+  });
+} else $('#win-ctrls').hidden = true;
+
+$('#back').addEventListener('click', back);
+$('#forward').addEventListener('click', forward);
+
+// Mouse side buttons (button 3 = back, 4 = forward). Windows also sends them to the
+// window as "app commands" (forwarded by the main process); both paths go through
+// navKey() so one click never moves twice.
+let lastNav = 0;
+function navKey(dir) {
+  const now = performance.now();
+  if (now - lastNav < 250) return;
+  lastNav = now;
+  if (dir === 'back') { if (closeLightbox()) return; back(); } else forward();
+}
+window.addEventListener('mouseup', (e) => {
+  if (e.button === 3 || e.button === 4) { e.preventDefault(); navKey(e.button === 3 ? 'back' : 'forward'); }
+});
+// stop Chromium's own handling of the side buttons (it would try to navigate the page itself)
+window.addEventListener('mousedown', (e) => { if (e.button === 3 || e.button === 4) e.preventDefault(); });
+api.onNav?.((dir) => navKey(dir));
+$('#play').addEventListener('click', toggle);
+$('#next').addEventListener('click', () => next());
+$('#prev').addEventListener('click', prev);
+$('#shuffle').addEventListener('click', () => { setShuffle(!P.shuffle); toast(L(P.shuffle ? 'Lecture aléatoire' : "Lecture dans l'ordre")); });
+$('#repeat').addEventListener('click', cycleRepeat);
+$('#p-cover').addEventListener('click', () => (npOpen() ? closeNP() : openNP()));
+$('#np-close').addEventListener('click', closeNP);
+$('#np-cover').addEventListener('click', closeNP);
+$('#queue-btn').addEventListener('click', () => setQueueOpen(!document.body.classList.contains('queue-open')));
+
+
+// clear button of the search field: empties it and leaves the search results (focus stays in the field)
+$('#search-clear').addEventListener('click', (e) => {
+  e.preventDefault();
+  clearTimeout(searchTimer);
+  $('#search').value = '';
+  $('#search').focus();
+  if (query) { query = ''; render(); }
+});
+let searchTimer;
+$('#search').addEventListener('input', (e) => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { query = e.target.value.trim(); closeNP(); render(); }, 140);
+});
+// keyboard in the search field: arrows move through the results (cards, tiles, track rows),
+// Enter opens the highlighted one (a track is played)
+let kIdx = -1;
+const searchItems = () => (query ? [...view.querySelectorAll('.card, .genre-tile, .row[data-track]')] : []);
+function paintKbd(items) {
+  items.forEach((el, i) => el.classList.toggle('kbd', i === kIdx));
+  items[kIdx]?.scrollIntoView({ block: 'nearest' });
+}
+$('#search').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter') return;
+  // Enter right after typing: show the results of what is typed now (the debounce may be pending)
+  if (e.key === 'Enter' && e.target.value.trim() !== query) { clearTimeout(searchTimer); query = e.target.value.trim(); closeNP(); render(); }
+  const items = searchItems();
+  if (!items.length) return;
+  e.preventDefault();
+  if (e.key === 'ArrowDown') { kIdx = Math.min(items.length - 1, kIdx + 1); return paintKbd(items); }
+  if (e.key === 'ArrowUp') { kIdx = Math.max(0, kIdx - 1); return paintKbd(items); }
+  const el = items[Math.max(0, kIdx)];
+  if (el.matches('.row[data-track]')) playList(viewTracks, Math.max(0, viewTracks.indexOf(el.dataset.track)));
+  else el.click();
+});
+// matched words of the query highlighted in the results (accent-insensitive, like the search)
+function highlightResults() {
+  const words = norm(query).split(/\s+/).filter(Boolean);
+  if (!words.length) return;
+  view.querySelectorAll('.card-title, .genre-tile h4, .row .tt').forEach((el) => {
+    const text = el.textContent;
+    // per-character normalisation keeps positions aligned with the original text
+    const map = [];
+    let flat = '';
+    for (let i = 0; i < text.length; i++) { const n = norm(text[i]); for (const c of n) { flat += c; map.push(i); } }
+    const marks = new Array(text.length).fill(false);
+    for (const w of words) {
+      let at = flat.indexOf(w);
+      while (at !== -1) { for (let k = at; k < at + w.length; k++) marks[map[k]] = true; at = flat.indexOf(w, at + w.length); }
+    }
+    if (!marks.some(Boolean)) return;
+    let html = '', open = false;
+    for (let i = 0; i < text.length; i++) {
+      if (marks[i] && !open) { html += '<mark>'; open = true; }
+      if (!marks[i] && open) { html += '</mark>'; open = false; }
+      html += esc(text[i]);
+    }
+    el.innerHTML = html + (open ? '</mark>' : '');
+  });
+}
+
+// seek & volume bars (pointer drag)
+let dragging = false;
+function bindBar(el, onMove, onEnd) {
+  const ratio = (e) => { const r = el.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); };
+  el.addEventListener('pointerdown', (e) => {
+    el.setPointerCapture(e.pointerId);
+    el.classList.add('drag');
+    onMove(ratio(e));
+    const move = (ev) => onMove(ratio(ev));
+    const up = (ev) => { el.classList.remove('drag'); el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); onEnd?.(ratio(ev)); };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+  });
+}
+bindBar($('#seek'), (r) => { dragging = true; paintProgress(r); $('#t-cur').textContent = fmtTime(r * (audio.duration || 0)); paintDur(r * (audio.duration || 0)); },
+  (r) => { dragging = false; if (audio.duration) audio.currentTime = r * audio.duration; });
+let volume = store.get('volume', 0.8);
+let muted = false;
+// flash: briefly show the percentage bubble (wheel, keyboard, mute) — hover and drag show it via CSS
+let volTipTimer = 0;
+function setVolume(v, flash = false) {
+  volume = Math.min(1, Math.max(0, v));
+  for (const el of players) el.volume = muted ? 0 : volume * volume; // perceptual curve
+  $('#vol-fill').style.width = volume * 100 + '%';
+  $('#mute').classList.toggle('muted', muted || volume === 0);
+  const tip = $('#vol-tip');
+  tip.textContent = muted ? L('Muet') : `${Math.round(volume * 100)} %`;
+  tip.style.left = volume * 100 + '%';
+  if (flash) {
+    $('#vol').classList.add('flash');
+    clearTimeout(volTipTimer);
+    volTipTimer = setTimeout(() => $('#vol').classList.remove('flash'), 1000);
+  }
+  store.set('volume', volume);
+}
+bindBar($('#vol'), (r) => { muted = false; setVolume(r); });
+$('#mute').addEventListener('click', () => { muted = !muted; setVolume(volume, true); });
+$('#vol').addEventListener('wheel', (e) => { e.preventDefault(); muted = false; setVolume(volume - Math.sign(e.deltaY) * 0.05, true); }, { passive: false });
+
+document.addEventListener('keydown', (e) => {
+  const typing = /INPUT|TEXTAREA/.test(document.activeElement?.tagName);
+  if ((e.ctrlKey && e.key.toLowerCase() === 'f')) { e.preventDefault(); $('#search').focus(); $('#search').select(); return; }
+  if (e.key === 'Escape') {
+    if (closePlMenu()) return;
+    if (closeLightbox()) return;
+    if (!typing && clearSelection()) return;
+    if (npOpen()) return closeNP();
+    if (query || typing) { $('#search').value = ''; query = ''; $('#search').blur(); return render(); }
+  }
+  if (typing) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && viewTracks.length && !npOpen()) {
+    e.preventDefault();
+    viewTracks.forEach((id) => sel.ids.add(id));
+    sel.anchor = viewTracks[0];
+    return paintSelection();
+  }
+  if (e.altKey && e.key === 'ArrowLeft') return back();
+  if (e.altKey && e.key === 'ArrowRight') return forward();
+  switch (e.key) {
+    case ' ': e.preventDefault(); return toggle();
+    case 'ArrowRight': if (e.ctrlKey) return next(); audio.currentTime += 10; return;
+    case 'ArrowLeft': if (e.ctrlKey) return prev(); audio.currentTime -= 10; return;
+    case 'ArrowUp': if (e.ctrlKey) { e.preventDefault(); setVolume(volume + 0.05, true); } return;
+    case 'ArrowDown': if (e.ctrlKey) { e.preventDefault(); setVolume(volume - 0.05, true); } return;
+    case 's': case 'S': $('#shuffle').click(); return;
+    case 'r': case 'R': return cycleRepeat();
+    case 'm': case 'M': return $('#mute').click();
+    case 'n': case 'N': return npOpen() ? closeNP() : openNP();
+    case 'q': case 'Q': return setQueueOpen(!document.body.classList.contains('queue-open'));
+    case 'p': case 'P': return api.mini && (miniOpen ? api.mini.close() : api.mini.open());
+  }
+});
+
+if ('mediaSession' in navigator) {
+  navigator.mediaSession.setActionHandler('play', () => audio.play());
+  navigator.mediaSession.setActionHandler('pause', () => audio.pause());
+  navigator.mediaSession.setActionHandler('nexttrack', () => next());
+  navigator.mediaSession.setActionHandler('previoustrack', () => prev());
+  navigator.mediaSession.setActionHandler('seekto', (d) => { audio.currentTime = d.seekTime; });
+}
+
+/* ================= scan progress & boot ================= */
+api.onScanProgress(async (p) => {
+  const el = $('#scan-status');
+  if (p) {
+    el.innerHTML = `<span class="spinner"></span>${p.total ? L('Analyse {done} / {total}', { done: nf.format(p.done), total: nf.format(p.total) }) : L('Recherche des fichiers…')}`;
+    return;
+  }
+  el.innerHTML = '';
+  const fresh = await api.getLibrary();
+  const changed = fresh.tracks.length !== lib.tracks.length || fresh.roots.length !== lib.roots.length;
+  lib = fresh;
+  buildIndex();
+  if (changed && route.view !== 'tracks') render(view.scrollTop);
+});
+
+const bootStart = performance.now();
+(async function boot() {
+  initQueueResize();
+  // overlay scrollbars (z: below the now-playing overlay for the page and the queue, above it for its own column)
+  overlayScrollbar(view, { z: 12 });
+  overlayScrollbar($('#q-list'), { z: 12 });
+  overlayScrollbar($('#np-info'), { z: 16 });
+  bindScrollFade($('#np-info'));
+  bindScrollFade($('#q-list'));
+  // queue / history rows: a DOUBLE click plays (a single click near the remove button must not);
+  // the play icon shown on hover in the number column plays with a single click
+  const playRow = (row) => {
+    if (row.dataset.hist) return playFromHistory(row.dataset.hist);
+    const p = +row.dataset.p;
+    if (p >= 0 && p < P.order.length) { P.pos = p; load(); }
+  };
+  $('#q-list').addEventListener('dblclick', (e) => {
+    const row = e.target.closest('.q-row');
+    if (row && !e.target.closest('button')) playRow(row);
+  });
+  $('#q-list').addEventListener('click', (e) => {
+    const row = e.target.closest('.q-row');
+    if (row && e.target.closest('.q-n .pl')) playRow(row);
+  });
+  bindSortable($('#q-list'), {
+    rowSel: '.q-row', scroller: $('#q-list'), canDrag: () => qTab === 'queue',
+    onDrop: (a, b) => moveInQueue(+a.dataset.p, +b.dataset.p),
+  });
+  api.setLang?.(getLang()); // the main process uses it for its dialogs
+  setVolume(volume);
+  setShuffle(P.shuffle, false);
+  paintRepeat();
+  const st = await api.lastfm.status();
+  if (st.ok) lfStatus = st.data;
+  await initPlaylists(api);
+  lib = await api.getLibrary();
+  buildIndex();
+  initMini();
+  // restore last queue (paused)
+  const s = store.get('session', null);
+  if (s && s.queue?.length && s.queue.every((id) => byId.has(id))) {
+    Object.assign(P, { queue: s.queue, order: s.order, pos: s.pos });
+    const t = current();
+    if (t) { load(false, { at: s.time || 0, restore: true }); setQueueOpen(store.get('queueOpen', false)); }
+  }
+  render();
+  // splash: let the sigle play its entrance, then fade out
+  const shown = performance.now() - bootStart;
+  setTimeout(() => {
+    const sp = $('#splash');
+    sp.classList.add('out');
+    setTimeout(() => sp.remove(), 800);
+  }, Math.max(0, 1300 - shown));
+})();

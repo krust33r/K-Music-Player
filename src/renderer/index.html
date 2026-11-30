@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src 'self' kmp: data: blob: https:; media-src kmp:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self' kmp:" />
+  <title>K Music Player</title>
+  <link rel="icon" href="assets/logo-lime.svg" />
+  <link rel="stylesheet" href="../../node_modules/@fontsource-variable/inter/index.css" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="ambient" aria-hidden="true"><div class="ambient-img"></div></div>
+
+  <header class="titlebar">
+    <div class="brand"><img class="brand-logo" data-brand="logo" alt="K" draggable="false"><span class="brand-word">Music<br>Player</span></div>
+    <div class="nav-arrows">
+      <button class="icon-btn" id="back" title="Page précédente (Alt+←)" data-i18n-title="Page précédente (Alt+←)"><i data-icon="back"></i></button>
+      <button class="icon-btn" id="forward" title="Page suivante (Alt+→)" data-i18n-title="Page suivante (Alt+→)"><i data-icon="forward"></i></button>
+    </div>
+    <label class="search">
+      <i data-icon="search"></i>
+      <input id="search" type="text" placeholder="Rechercher" data-i18n-placeholder="Rechercher" spellcheck="false" />
+      <button class="search-clear" id="search-clear" type="button" title="Effacer (Échap)" data-i18n-title="Effacer (Échap)"><i data-icon="x"></i></button>
+    </label>
+    <div id="scan-status" class="scan-status"></div>
+  </header>
+  <!-- native window drag zone over the top of the now-playing overlay (shown with it, see .np-dragbar) -->
+  <div class="np-dragbar" aria-hidden="true"></div>
+
+  <!-- custom window controls (always on top, see .win-ctrls) -->
+  <div class="win-ctrls" id="win-ctrls">
+    <button class="win-btn" id="win-min" title="Réduire" data-i18n-title="Réduire"><i data-icon="winMin"></i></button>
+    <button class="win-btn" id="win-max" title="Agrandir" data-i18n-title="Agrandir"><i data-icon="winMax" class="ico-max"></i><i data-icon="winRestore" class="ico-restore"></i></button>
+    <button class="win-btn close" id="win-close" title="Fermer" data-i18n-title="Fermer"><i data-icon="winClose"></i></button>
+  </div>
+
+  <aside class="sidebar">
+    <nav id="nav">
+      <a data-view="albums"><i data-icon="albums"></i><span data-i18n="Albums">Albums</span></a>
+      <a data-view="artists"><i data-icon="artists"></i><span data-i18n="Artistes">Artistes</span></a>
+      <a data-view="genres"><i data-icon="genres"></i><span data-i18n="Genres">Genres</span></a>
+      <a data-view="years"><i data-icon="years"></i><span data-i18n="Années">Années</span></a>
+      <a data-view="tracks"><i data-icon="tracks"></i><span data-i18n="Morceaux">Morceaux</span></a>
+      <a data-view="playlists"><i data-icon="playlists"></i><span data-i18n="Playlists">Playlists</span></a>
+    </nav>
+    <div class="sidebar-foot">
+      <div id="lib-stats" class="lib-stats"></div>
+      <a data-view="settings"><i data-icon="settings"></i><span data-i18n="Réglages">Réglages</span></a>
+    </div>
+  </aside>
+
+  <main id="view" tabindex="-1"></main>
+
+  <aside class="queue" id="queue" aria-label="Liste de lecture">
+    <div class="q-resize" id="q-resize"></div>
+    <div class="q-inner">
+      <div class="q-head" id="q-head"></div>
+      <div class="q-list scroll-fade" id="q-list"></div>
+    </div>
+  </aside>
+
+  <footer class="player" id="player">
+    <div class="p-left">
+      <button class="p-cover" id="p-cover" title="En cours de lecture" data-i18n-title="En cours de lecture"></button>
+      <div class="p-meta">
+        <div class="p-title" id="p-title">—</div>
+        <div class="p-sub" id="p-sub"></div>
+      </div>
+    </div>
+    <div class="p-center">
+      <div class="p-controls">
+        <button class="icon-btn" id="shuffle" title="Aléatoire (S)" data-i18n-title="Aléatoire (S)"><i data-icon="shuffle"></i></button>
+        <button class="icon-btn" id="prev" title="Précédent" data-i18n-title="Précédent"><i data-icon="prev"></i></button>
+        <button class="play-btn" id="play" title="Lecture (Espace)" data-i18n-title="Lecture (Espace)">
+          <i data-icon="play" class="solid ico-play"></i>
+          <i data-icon="pause" class="solid ico-pause"></i>
+        </button>
+        <button class="icon-btn" id="next" title="Suivant" data-i18n-title="Suivant"><i data-icon="next"></i></button>
+        <button class="icon-btn" id="repeat" title="Répéter (R)" data-i18n-title="Répéter (R)"><i data-icon="repeat" class="ico-repeat-all"></i><i data-icon="repeatOne" class="ico-repeat-one"></i></button>
+      </div>
+      <div class="p-progress">
+        <span id="t-cur" class="time">0:00</span>
+        <div class="bar" id="seek"><div class="bar-fill" id="seek-fill"></div><div class="bar-knob" id="seek-knob"></div></div>
+        <span id="t-dur" class="time">0:00</span>
+      </div>
+    </div>
+    <div class="p-right">
+      <div id="p-quality" class="p-quality"></div>
+      <button class="icon-btn" id="mini-btn" title="Mini-lecteur (P)" data-i18n-title="Mini-lecteur (P)"><i data-icon="mini"></i></button>
+      <button class="icon-btn" id="queue-btn" title="Liste de lecture (Q)" data-i18n-title="Liste de lecture (Q)"><i data-icon="queueOpen" class="ico-q-open"></i><i data-icon="queueClose" class="ico-q-close"></i></button>
+      <button class="icon-btn" id="mute" title="Muet (M)" data-i18n-title="Muet (M)"><i data-icon="volume" class="ico-vol-on"></i><i data-icon="volumeOff" class="ico-vol-off"></i></button>
+      <div class="bar vol" id="vol"><div class="bar-fill" id="vol-fill"></div><span class="vol-tip" id="vol-tip"></span></div>
+    </div>
+  </footer>
+
+  <section id="np" class="np" aria-hidden="true">
+    <div class="np-bg"></div>
+    <img class="np-sigle" data-brand="sigle" alt="" draggable="false">
+    <div class="np-marquee" aria-hidden="true"><div class="np-marquee-track" id="np-marquee"></div></div>
+    <div class="np-drag"></div>
+    <button class="np-close" id="np-close" title="Fermer (Échap)" data-i18n-title="Fermer (Échap)"><i data-icon="close"></i><span data-i18n="Fermer">Fermer</span></button>
+    <div class="np-inner">
+      <div class="np-art">
+        <div class="vinyl"><div class="vinyl-disc"><div class="vinyl-label" id="np-vinyl-label"></div></div></div>
+        <img id="np-cover" alt="" title="Cliquer pour fermer" data-i18n-title="Cliquer pour fermer" />
+      </div>
+      <div class="np-info scroll-fade" id="np-info"></div>
+    </div>
+  </section>
+  <div class="grain" aria-hidden="true"></div>
+  <div id="splash" class="splash" aria-hidden="true">
+    <img class="splash-sigle" data-brand="sigle" alt="">
+    <img class="splash-logo" data-brand="logo" alt="">
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="app.js" type="module"></script>
+</body>
+</html>

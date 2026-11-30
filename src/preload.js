@@ -1,0 +1,62 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('kmp', {
+  getLibrary: () => ipcRenderer.invoke('library:get'),
+  rescan: () => ipcRenderer.invoke('library:rescan'),
+  addFolder: () => ipcRenderer.invoke('library:addFolder'),
+  removeFolder: (root) => ipcRenderer.invoke('library:removeFolder', root),
+  reveal: (p) => ipcRenderer.invoke('shell:reveal', p),
+  onScanProgress: (cb) => ipcRenderer.on('scan:progress', (_e, p) => cb(p)),
+  onNav: (cb) => ipcRenderer.on('nav', (_e, dir) => cb(dir)),
+  win: {
+    minimize: () => ipcRenderer.invoke('win:minimize'),
+    toggleMaximize: () => ipcRenderer.invoke('win:toggleMaximize'),
+    close: () => ipcRenderer.invoke('win:close'),
+    dragStart: () => ipcRenderer.send('win:dragStart'),
+    dragEnd: () => ipcRenderer.send('win:dragEnd'),
+    onState: (cb) => ipcRenderer.on('win:state', (_e, s) => cb(s)),
+  },
+  setLang: (l) => ipcRenderer.send('app:lang', l),
+  playlist: {
+    pickCover: (id) => ipcRenderer.invoke('playlist:pickCover', id),
+    removeCover: (file) => ipcRenderer.invoke('playlist:removeCover', file),
+  },
+  playlists: {
+    load: () => ipcRenderer.invoke('playlists:load'),
+    save: (list) => ipcRenderer.invoke('playlists:save', list),
+    exportM3u: (name, entries) => ipcRenderer.invoke('playlists:exportM3u', name, entries),
+    importM3u: () => ipcRenderer.invoke('playlists:importM3u'),
+  },
+  // mini player window <-> main window (relayed by the main process), and taskbar buttons
+  mini: {
+    open: () => ipcRenderer.send('mini:open'),
+    close: () => ipcRenderer.send('mini:close'),
+    restore: () => ipcRenderer.send('mini:restore'),
+    state: (s) => ipcRenderer.send('mini:state', s),
+    onState: (cb) => ipcRenderer.on('mini:state', (_e, s) => cb(s)),
+    cmd: (c, arg) => ipcRenderer.send('mini:cmd', c, arg),
+    onCmd: (cb) => ipcRenderer.on('mini:cmd', (_e, c, arg) => cb(c, arg)),
+    onOpen: (cb) => ipcRenderer.on('mini:opened', (_e, open) => cb(open)),
+    thumbIcons: (icons) => ipcRenderer.send('thumbar:icons', icons),
+  },
+  fix: {
+    search: (artist, album) => ipcRenderer.invoke('fix:search', artist, album),
+    release: (source, id) => ipcRenderer.invoke('fix:release', source, id),
+    backup: (paths) => ipcRenderer.invoke('fix:backup', paths),
+    pickCover: () => ipcRenderer.invoke('fix:pickCover'),
+    apply: (writes, cover) => ipcRenderer.invoke('fix:apply', writes, cover),
+    restore: (paths) => ipcRenderer.invoke('fix:restore', paths),
+    onProgress: (cb) => ipcRenderer.on('fix:progress', (_e, p) => cb(p)),
+  },
+  lastfm: {
+    status: () => ipcRenderer.invoke('lastfm:status'),
+    setCredentials: (key, secret) => ipcRenderer.invoke('lastfm:setCredentials', key, secret),
+    beginAuth: () => ipcRenderer.invoke('lastfm:beginAuth'),
+    completeAuth: () => ipcRenderer.invoke('lastfm:completeAuth'),
+    disconnect: () => ipcRenderer.invoke('lastfm:disconnect'),
+    setEnabled: (v) => ipcRenderer.invoke('lastfm:setEnabled', v),
+    nowPlaying: (t) => ipcRenderer.invoke('lastfm:nowPlaying', t),
+    scrobble: (t, ts) => ipcRenderer.invoke('lastfm:scrobble', t, ts),
+    artistInfo: (name) => ipcRenderer.invoke('lastfm:artistInfo', name),
+  },
+});

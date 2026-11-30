@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src 'self' kmp: data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'" />
+  <title>K Music Player</title>
+  <link rel="stylesheet" href="mini.css" />
+</head>
+<body>
+  <div class="mini" id="mini">
+    <div class="m-art" id="m-art" title=""></div>
+    <div class="m-main">
+      <div class="m-meta">
+        <div class="m-title" id="m-title">—</div>
+        <div class="m-artist" id="m-artist"></div>
+      </div>
+      <div class="m-ctrls">
+        <button class="m-btn" data-c="prev" id="m-prev"></button>
+        <button class="m-play" data-c="toggle" id="m-play"></button>
+        <button class="m-btn" data-c="next" id="m-next"></button>
+      </div>
+    </div>
+    <div class="m-win">
+      <button class="m-btn sm" id="m-restore"></button>
+      <button class="m-btn sm" id="m-close"></button>
+    </div>
+    <div class="m-bar" id="m-bar"><div class="m-fill" id="m-fill"></div></div>
+  </div>
+  <script src="mini.js" type="module"></script>
+</body>
+</html>

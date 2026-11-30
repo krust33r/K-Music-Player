@@ -1,0 +1,36 @@
+/* Mini player window (mini.html): same type, scale and shapes as the app */
+@font-face { font-family: 'Basement'; src: url('fonts/BasementGrotesque-Bold.ttf') format('truetype'); font-weight: 700; font-display: block; }
+@font-face { font-family: 'Basement'; src: url('fonts/BasementGrotesque-Regular.ttf') format('truetype'); font-weight: 400; font-display: block; }
+
+:root { --xxs: 2px; --xs: 4px; --s: 8px; --m: 12px; --l: 16px; --xl: 24px; --accent: #c6ff1a; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body { background: #0b0b0d; color: #f2f2f2; font: 400 12px/1.3 'Basement', 'Segoe UI', sans-serif; overflow: hidden; user-select: none;
+  -webkit-app-region: drag; } /* the whole window moves it, except its buttons */
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; -webkit-app-region: no-drag; }
+.ic { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ic * { vector-effect: non-scaling-stroke; }
+.ic.solid { fill: currentColor; }
+
+/* L padding all round; 80px cover = the window height minus the padding */
+.mini { position: relative; height: 100%; display: flex; align-items: center; gap: var(--l); padding: var(--l);
+  background: radial-gradient(120% 140% at 0% 50%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 60%); }
+.m-art { width: 80px; height: 80px; flex: none; border-radius: var(--m); background: #151517 center / cover; cursor: pointer; -webkit-app-region: no-drag;
+  box-shadow: 0 var(--s) var(--xl) calc(var(--s) * -1) rgba(0,0,0,.9); }
+.m-main { flex: 1; min-width: 0; height: 80px; display: flex; flex-direction: column; justify-content: space-between; }
+.m-meta { min-width: 0; padding-right: 56px; } /* room for the two window buttons */
+.m-title { font-weight: 700; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m-artist { color: #8c8c8c; font-size: 11.5px; margin-top: var(--xxs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m-ctrls { display: flex; align-items: center; gap: var(--s); }
+.m-btn { width: 32px; height: 32px; display: grid; place-items: center; border-radius: var(--s); color: #8c8c8c; transition: color .15s, background .15s; }
+.m-btn:hover { color: #f2f2f2; background: rgba(255,255,255,.07); }
+.m-btn.sm { width: 24px; height: 24px; border-radius: var(--xs); }
+.m-btn.sm .ic { width: 16px; height: 16px; }
+.m-play { width: 40px; height: 40px; display: grid; place-items: center; border-radius: var(--m); background: var(--accent); color: #0a0a0a; transition: transform .2s; }
+.m-play:hover { transform: scale(1.06); }
+.m-play .ic { width: 20px; height: 20px; }
+.m-win { position: absolute; top: var(--s); right: var(--s); display: flex; gap: var(--xxs); }
+/* progress: thin accent line along the bottom edge (click to seek) */
+.m-bar { position: absolute; left: 0; right: 0; bottom: 0; height: var(--xs); cursor: pointer; -webkit-app-region: no-drag; }
+.m-bar::before { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: var(--xxs); background: rgba(255,255,255,.08); }
+.m-fill { position: absolute; left: 0; bottom: 0; height: var(--xxs); width: 0; background: var(--accent); }

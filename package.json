@@ -1,0 +1,70 @@
+{
+  "name": "k-music-player",
+  "productName": "K Music Player",
+  "version": "0.1.2",
+  "description": "Un lecteur de musique minimaliste centrÃƒÂ© sur l'esthÃƒÂ©tique et les mÃƒÂ©tadonnÃƒÂ©es.",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "icons": "node scripts/build-icons.js",
+    "preview": "node scripts/preview-server.js",
+    "app-icon": "electron scripts/build-app-icon.js",
+    "dist": "electron-builder --win nsis --x64"
+  },
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "lucide-static": "^1.84.0"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.3.0",
+    "music-metadata": "^13.0.3",
+    "node-taglib-sharp": "^6.0.3"
+  },
+  "build": {
+    "appId": "com.k.musicplayer",
+    "productName": "K Music Player",
+    "copyright": "K Music Player",
+    "directories": {
+      "output": "dist",
+      "buildResources": "src/assets"
+    },
+    "files": [
+      "src/**/*",
+      "package.json",
+      "!**/*.map"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "src/assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "K Music Player",
+      "runAfterFinish": true,
+      "installerIcon": "src/assets/icon.ico",
+      "uninstallerIcon": "src/assets/icon.ico",
+      "multiLanguageInstaller": true,
+      "installerLanguages": [
+        "fr_FR",
+        "en_US"
+      ],
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "K-Music-Player-Setup-${version}.${ext}"
+    }
+  }
+}
