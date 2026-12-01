@@ -132,6 +132,13 @@ const EN = {
   "Rien d'écouté pour l'instant.": 'Nothing played yet.', 'Retirer de la file': 'Remove from queue',
   '{count} retirés de « {name} »': '{count} removed from “{name}”', 'Mini-lecteur (P)': 'Mini player (P)', 'Agrandir le lecteur': 'Back to the full player',
 
+  // visualizers
+  'Pochette': 'Cover', 'Topographie': 'Topography', 'Spectre circulaire': 'Circular spectrum', 'Spectrogramme': 'Spectrogram', 'Aurore': 'Aurora',
+  'Tunnel': 'Tunnel', 'Fractale': 'Fractal', 'Nébuleuse': 'Nebula', 'Particules': 'Particles', 'Sphère': 'Sphere', 'Ondes': 'Waves',
+  'Visualiseur précédent (↑)': 'Previous visualizer (↑)', 'Visualiseur suivant (↓)': 'Next visualizer (↓)',
+
+  'Réduire les informations': 'Fewer details', 'Afficher toutes les informations': 'Show all details',
+
   // empty pages
   'Aucune date': 'No dates', 'Aucune playlist': 'No playlists', 'Playlist vide': 'Empty playlist',
   'Rien ne correspond à « {q} » parmi les artistes, albums, playlists, genres et titres.': 'Nothing matches “{q}” among artists, albums, playlists, genres and tracks.',

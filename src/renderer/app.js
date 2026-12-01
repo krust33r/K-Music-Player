@@ -4,6 +4,7 @@ import { openFixer } from './fixer.js';
 import { initTooltips, setTip } from './tooltip.js';
 import { openColorPicker } from './colorpicker.js';
 import { overlayScrollbar } from './scrollbar.js';
+import { createVisualizer, VIZ_MODES } from './visualizer.js';
 import { t as L, isMany, locale, getLang, setLang, LANGS, translateStatic } from './i18n.js';
 import { initPlaylists, playlists, getPlaylist, createPlaylist, renamePlaylist, deletePlaylist, setPlaylistCover, addTracks, removeTrackAt, moveTrack } from './playlists.js';
 import { applyAccent, transitionAccent, currentAccent, accentSetting, setAccentSetting, accentFromCover, brandSrc, PRESETS, DEFAULT_ACCENT } from './accent.js';
@@ -1625,7 +1626,7 @@ function vizLoop() {
   }
   if (!idle) viz.raf = requestAnimationFrame(vizLoop);
 }
-onAudio('play', () => { ensureAudioGraph(); cancelAnimationFrame(viz.raf); vizLoop(); });
+onAudio('play', () => { ensureAudioGraph(); cancelAnimationFrame(viz.raf); vizLoop(); visualizer?.wake(); });
 
 function updateNowPlaying() {
   const t = current();
@@ -1841,6 +1842,51 @@ function initMini() {
   $('#mini-btn').addEventListener('click', () => (miniOpen ? api.mini.close() : api.mini.open()));
 }
 
+/* ---- audio visualizers of the now-playing view (visualizer.js) ----
+   Up / down arrows on the left (or the keyboard arrows) go through the cover and 8 visualizers. */
+const VIZ_NAMES = { cover: 'Pochette', topo: 'Topographie', circle: 'Spectre circulaire', spectro: 'Spectrogramme', aurora: 'Aurore', julia: 'Fractale', nebula: 'Nébuleuse', sphere: 'Sphère', waves: 'Ondes' };
+let visualizer = null, vizNameTimer = 0;
+let accentRGB = null, accentAt = 0;
+function initVisualizer() {
+  visualizer = createVisualizer({
+    c2d: $('#np-viz2d'), cgl: $('#np-vizgl'),
+    getAnalyser: () => viz.analyser,
+    // accent read at most twice a second (not every frame)
+    getAccent: () => {
+      const now = performance.now();
+      if (!accentRGB || now - accentAt > 500) {
+        accentAt = now;
+        const v = getComputedStyle(document.documentElement).getPropertyValue('--lime-rgb').split(',').map((x) => parseInt(x, 10));
+        if (v.length === 3 && v.every((x) => x >= 0)) accentRGB = v;
+      }
+      return accentRGB;
+    },
+    getCover: () => { const t = current(); return t?.cover ? thumb(t.cover) : null; },
+    // focal point: where the cover sits in this view
+    getFocus: () => { const r = $('#np-cover').getBoundingClientRect(); return r.width ? { x: r.left + r.width / 2, y: r.top + r.height / 2, r: r.height / 2 } : null; },
+  });
+  setVizMode(store.get('viz', 'cover'), false);
+  $('#viz-prev').addEventListener('click', () => stepViz(-1));
+  $('#viz-next').addEventListener('click', () => stepViz(1));
+}
+function setVizMode(m, flash = true) {
+  if (!VIZ_MODES.includes(m)) m = 'cover';
+  visualizer.setMode(m);
+  store.set('viz', m);
+  $('#np').classList.toggle('viz-on', m !== 'cover');
+  $('#viz-n').textContent = String(VIZ_MODES.indexOf(m) + 1).padStart(2, '0');
+  if (!flash) return;
+  const el = $('#viz-name');
+  el.textContent = L(VIZ_NAMES[m]);
+  el.classList.add('on');
+  clearTimeout(vizNameTimer);
+  vizNameTimer = setTimeout(() => el.classList.remove('on'), 1400);
+}
+function stepViz(d) {
+  const i = VIZ_MODES.indexOf(visualizer.mode);
+  setVizMode(VIZ_MODES[(i + d + VIZ_MODES.length) % VIZ_MODES.length]);
+}
+
 /* ---- now playing overlay ---- */
 const npOpen = () => $('#np').classList.contains('open');
 function openNP() {
@@ -1848,11 +1894,13 @@ function openNP() {
   renderNP();
   $('#np').classList.add('open');
   $('#np').setAttribute('aria-hidden', 'false');
+  visualizer?.setActive(true);
   document.body.classList.add('np-open');
 }
 function closeNP() {
   $('#np').classList.remove('open');
   $('#np').setAttribute('aria-hidden', 'true');
+  visualizer?.setActive(false);
   document.body.classList.remove('np-open');
 }
 
@@ -1937,51 +1985,14 @@ function renderNP() {
   $('#np-vinyl-label').style.backgroundImage = t.cover ? `url('${thumb(t.cover)}')` : '';
   const words = `<span>${esc(t.artist)} — ${esc(t.title)}</span>`;
   $('#np-marquee').innerHTML = words.repeat(4);
-  const ch = (n) => (n === 1 ? L('Mono') : n === 2 ? L('Stéréo') : n ? L('{n} canaux', { n }) : null);
-  // Hi-fi spec strip: the audio figures in big type, no boxes
-  const specs = [
-    [codecName(t), '', t.lossless ? L('Sans perte') : L('Compressé')],
-    t.bitDepth && [t.bitDepth, 'bit', L('Résolution')],
-    t.sampleRate && [(t.sampleRate / 1000).toLocaleString(locale()), 'kHz', L('Échantillonnage')],
-    t.bitrate && [nf.format(t.bitrate), 'kb/s', L('Débit')],
-  ].filter(Boolean);
-  // Everything else as labelled pills (some of them link somewhere)
-  const pills = [
-    ['Piste', t.track ? `${t.track}${t.trackOf ? ' / ' + t.trackOf : ''}` : null],
-    ['Disque', t.discOf > 1 || a.discs > 1 ? `${t.disc}${t.discOf ? ' / ' + t.discOf : ''}` : null],
-    ['Durée', fmtTime(t.duration)],
-    ['Canaux', ch(t.channels)],
-    ...t.genre.map((g) => ['Genre', g, `data-genre="${esc(g)}"`]),
-    ['Année', t.year, t.year ? `data-year="${t.year}"` : ''],
-    ['Édition', t.releaseYear && t.releaseYear !== t.year ? t.releaseYear : null],
-    ['Compositeur', t.composer],
-    ['Label', t.label],
-    ['BPM', t.bpm ? Math.round(t.bpm) : null],
-    ['Tonalité', t.key],
-    ['Taille', fmtSize(t.size)],
-  ].filter(([, v]) => v != null && v !== '').map(([k, v, attr]) => [L(k), v, attr]);
-  const upcoming = [];
-  for (let i = P.pos + 1; i < P.order.length && upcoming.length < 8; i++) upcoming.push(byId.get(P.queue[P.order[i]]));
+  // only the essentials: eyebrow, title, artist and album / year (vertically centred)
   $('#np-info').innerHTML = `
     <div class="eyebrow">${L('En cours de lecture')}</div>
     <h1 style="margin-top:12px">${esc(t.title)}</h1>
     <div class="np-meta">
-      <div class="np-meta-t">
-        <div class="by"><a data-artist="${esc(t.albumArtist)}">${esc(t.artist)}</a></div>
-        <div class="alb"><a data-album="${a.id}">${esc(t.album)}</a>${t.year ? ` · <a data-year="${t.year}">${t.year}</a>` : ''}</div>
-      </div>
-      <button class="icon-btn np-fix" data-act="fix-album" data-fix-album="${a.id}" title="${L('Corriger les tags et la pochette de cet album')}">${ICON.wand}</button>
-    </div>
-    <div class="specs${isHiRes(t) ? ' hires' : ''}">${specs.map(([v, u, k]) => `<div class="spec"><div class="spec-v">${esc(v)}${u ? `<small>${u}</small>` : ''}</div><div class="spec-k">${k}</div></div>`).join('')}</div>
-    <div class="pills">${pills.map(([k, v, attr]) => `<span class="pill${attr ? ' link' : ''}" ${attr || ''}><i>${k}</i>${esc(v)}</span>`).join('')}</div>
-    <div class="np-tools">
-      <button class="np-file" data-act="reveal" data-path="${esc(t.path)}" title="${L("Afficher dans l'explorateur")}">${icon('folder')}<span>${esc(t.path)}</span></button>
-    </div>
-    ${lfStatus.connected && lfStatus.enabled ? '<div class="scrobble-state" id="np-scrobble"></div>' : ''}
-    ${upcoming.length ? `<div class="np-queue"><h3>${L('À suivre')}</h3>${upcoming.map((u, i) => `<div class="qrow" data-qjump="${P.pos + 1 + i}">
-      ${u.cover ? `<img src="${thumb(u.cover)}" alt="">` : '<span class="mini"></span>'}
-      <div class="t"><div>${esc(u.title)}</div><div>${esc(u.artist)}</div></div><div class="d">${fmtTime(u.duration)}</div></div>`).join('')}</div>` : ''}`;
-  paintScrobble();
+      <div class="by"><a data-artist="${esc(t.albumArtist)}">${esc(t.artist)}</a></div>
+      <div class="alb"><a data-album="${a.id}">${esc(t.album)}</a>${t.year ? ` · <a data-year="${t.year}">${t.year}</a>` : ''}</div>
+    </div>`;
   $('#np-info').refreshFade?.();
 }
 
@@ -2187,7 +2198,6 @@ $('#prev').addEventListener('click', prev);
 $('#shuffle').addEventListener('click', () => { setShuffle(!P.shuffle); toast(L(P.shuffle ? 'Lecture aléatoire' : "Lecture dans l'ordre")); });
 $('#repeat').addEventListener('click', cycleRepeat);
 $('#p-cover').addEventListener('click', () => (npOpen() ? closeNP() : openNP()));
-$('#np-close').addEventListener('click', closeNP);
 $('#np-cover').addEventListener('click', closeNP);
 $('#queue-btn').addEventListener('click', () => setQueueOpen(!document.body.classList.contains('queue-open')));
 
@@ -2314,8 +2324,8 @@ document.addEventListener('keydown', (e) => {
     case ' ': e.preventDefault(); return toggle();
     case 'ArrowRight': if (e.ctrlKey) return next(); audio.currentTime += 10; return;
     case 'ArrowLeft': if (e.ctrlKey) return prev(); audio.currentTime -= 10; return;
-    case 'ArrowUp': if (e.ctrlKey) { e.preventDefault(); setVolume(volume + 0.05, true); } return;
-    case 'ArrowDown': if (e.ctrlKey) { e.preventDefault(); setVolume(volume - 0.05, true); } return;
+    case 'ArrowUp': if (e.ctrlKey) { e.preventDefault(); setVolume(volume + 0.05, true); } else if (npOpen()) { e.preventDefault(); stepViz(-1); } return;
+    case 'ArrowDown': if (e.ctrlKey) { e.preventDefault(); setVolume(volume - 0.05, true); } else if (npOpen()) { e.preventDefault(); stepViz(1); } return;
     case 's': case 'S': $('#shuffle').click(); return;
     case 'r': case 'R': return cycleRepeat();
     case 'm': case 'M': return $('#mute').click();
@@ -2386,6 +2396,7 @@ const bootStart = performance.now();
   lib = await api.getLibrary();
   buildIndex();
   initMini();
+  initVisualizer();
   // restore last queue (paused)
   const s = store.get('session', null);
   if (s && s.queue?.length && s.queue.every((id) => byId.has(id))) {

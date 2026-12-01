@@ -577,10 +577,7 @@ body.queue-open #queue-btn .ico-q-close { display: block; }
 body.np-open .np-dragbar { display: block; }
 .np-bg { position: absolute; inset: -10%; background-size: cover; background-position: center; filter: blur(100px) saturate(1.3) brightness(.35); transform: scale(1.1); }
 .np::after { content: ''; position: absolute; inset: 0; background: radial-gradient(90% 90% at 30% 50%, transparent, rgba(0,0,0,.6)); pointer-events: none; }
-.np-sigle { position: absolute; z-index: 1; left: 50%; top: 46%; width: min(92vw, 1100px); transform: translate(-50%, -50%) scale(calc(1 + var(--beat) * .03)); opacity: calc(.04 + var(--beat) * .1); pointer-events: none; transition: opacity .12s linear, transform .12s linear; }
-.np-close { position: absolute; top: calc((var(--title) - var(--control-sm)) / 2); left: var(--xl); /* same top / side spacing as the window controls (XL) */ z-index: 5; display: flex; align-items: center; gap: var(--s); height: var(--control-sm); padding: 0 var(--m) 0 var(--s); border-radius: var(--s); border: 1px solid var(--line-2); background: rgba(0,0,0,.3); backdrop-filter: blur(10px); color: var(--text); font: var(--label); letter-spacing: .16em; text-transform: uppercase; transition: .2s; -webkit-app-region: no-drag; }
-.np-close:hover { border-color: var(--lime); color: var(--lime); }
-.np-close .ic { width: 16px; height: 16px; }
+.np-sigle { position: absolute; z-index: 1; left: 50%; top: 46%; width: min(92vw, 1100px); transform: translate(-50%, -50%) scale(calc(1 + var(--beat) * .09)); opacity: calc(.05 + var(--beat) * .3); /* breathes with the bass */ pointer-events: none; transition: opacity .12s linear, transform .12s linear; }
 .np-marquee { position: absolute; left: 0; right: 0; bottom: calc(var(--xxl) * 2); z-index: 1; overflow: hidden; pointer-events: none; opacity: .07; }
 .np-marquee-track { display: inline-flex; white-space: nowrap; font: 900 18vh/1 var(--display); text-transform: uppercase; letter-spacing: -.03em; color: var(--lime); animation: marquee 40s linear infinite; }
 .np-marquee-track span { padding-right: .6em; }
@@ -591,7 +588,7 @@ body.np-open .np-dragbar { display: block; }
 .np.open .np-art img { animation: pop .8s .15s var(--spring) both; }
 .vinyl { position: absolute; z-index: 1; right: 0; width: min(100%, 58vh); aspect-ratio: 1; transform: translateX(0) scale(.94); transition: transform 1s .25s var(--ease); }
 .np.open .vinyl { transform: translateX(36%) scale(.94); }
-.vinyl-disc { position: absolute; inset: 0; border-radius: 50%; background: repeating-radial-gradient(circle, #141414 0 1.5px, #0a0a0a 1.5px 3.5px); box-shadow: 0 var(--xxl) calc(var(--xxl) * 2) calc(var(--xl) * -1) rgba(0,0,0,.9), inset 0 0 0 1px rgba(255,255,255,.06); animation: spin 1.9s linear infinite; animation-play-state: paused; }
+.vinyl-disc { position: absolute; inset: 0; border-radius: 50%; background: repeating-radial-gradient(circle, #141414 0 1.5px, #0a0a0a 1.5px 3.5px); box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); /* no drop shadow: it would turn with the record */ animation: spin 1.9s linear infinite; animation-play-state: paused; }
 body.is-playing .vinyl-disc { animation-play-state: running; }
 .vinyl-disc::before { content: ''; position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(from 20deg, transparent 0 8%, rgba(255,255,255,.09) 13%, transparent 19% 58%, rgba(255,255,255,.07) 63%, transparent 69%); }
 .vinyl-label { position: absolute; inset: 33%; border-radius: 50%; background: var(--lime) center/cover; box-shadow: 0 0 0 var(--xs) var(--lime), 0 0 var(--xxl) rgba(var(--lime-rgb), .35); }
@@ -600,11 +597,9 @@ body.is-playing .vinyl-disc { animation-play-state: running; }
 .np-info h1 { font: 900 clamp(30px, 3.8vw, 58px)/.95 var(--display); letter-spacing: -.03em; text-transform: uppercase; text-wrap: balance; overflow-wrap: anywhere; margin-top: var(--m); }
 .np-info .by { font-size: 17px; font-weight: 700; margin-top: var(--l); }
 .np-info .by a:hover, .np-info .alb a:hover { color: var(--lime); }
-/* artist + album, with the album's "fix tags" button on the right (as in the queue header) */
-.np-meta { display: flex; align-items: center; gap: var(--m); margin-top: var(--l); }
-.np-meta-t { flex: 1; min-width: 0; }
+/* artist, then album / year */
+.np-meta { margin-top: var(--l); }
 .np-meta .by { margin-top: 0; }
-.np-fix { flex: none; }
 .np-info .alb { font-size: 12.5px; color: rgba(255,255,255,.55); margin-top: var(--xs); letter-spacing: .03em; }
 /* spec strip: big audio figures separated by hairlines, like a hi-fi label */
 /* key figures: one soft accent-tinted block (no rules), the figures spaced apart, the format in accent */
@@ -935,3 +930,31 @@ html.nav-vt::view-transition-new(root) { animation: vt-in .24s ease both; }
 ::view-transition-group(cover) { animation-duration: .42s; animation-timing-function: cubic-bezier(.2, .8, .2, 1); }
 ::view-transition-old(cover), ::view-transition-new(cover) { animation-duration: .42s; height: 100%; object-fit: cover; }
 #mini-btn.on::after { display: none; }
+
+/* ================= audio visualizers (visualizer.js) =================
+   Full-bleed under the content: they replace the cover as the focal point; towards the right
+   they fade down so the text stays readable. */
+.np-viz { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none;
+  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 40%, rgba(0,0,0,.35) 52%, transparent 64%); } /* fully transparent under the text */
+.np-viz[hidden] { display: none; }
+.np.viz-on .np-art { visibility: hidden; } /* kept in the layout: the visualizer centres on it */
+.np.viz-on .np-sigle { display: none; }
+/* selector: up / down arrows on the left, the number in between */
+/* same column as the window close button; same vertical centre as the information (the content
+   area of .np-inner has XXL more padding at the top than at the bottom) */
+.np-vizsel { position: absolute; right: var(--xl); top: calc(50% + var(--xxl) / 2); transform: translateY(-50%); z-index: 5; display: flex; flex-direction: column; align-items: center; gap: var(--xs); -webkit-app-region: no-drag; }
+/* like the other icon buttons: no background, one on hover only */
+.np-vizbtn { width: var(--control-sm); height: var(--control-sm); display: grid; place-items: center; border-radius: var(--s); color: var(--muted); transition: color .15s, background .15s, transform .2s var(--spring); }
+.np-vizbtn:hover { color: var(--text); background: var(--surface-2); }
+.np-vizbtn:active { transform: scale(.88); }
+.np-vizbtn .ic { width: 16px; height: 16px; }
+.np-vizn { font: var(--label); letter-spacing: .14em; color: var(--muted); padding: var(--xs) 0; }
+/* name of the visualizer, shown for a moment to the left of the arrows when it changes */
+.np-vizname { position: absolute; right: calc(var(--xl) + var(--control-sm) + var(--m)); top: calc(50% + var(--xxl) / 2); z-index: 5; transform: translate(var(--xs), -50%); pointer-events: none;
+  font: var(--label); letter-spacing: .2em; text-transform: uppercase; color: var(--ink); background: var(--lime); padding: var(--xs) var(--s); border-radius: var(--xs);
+  opacity: 0; transition: opacity .25s, transform .3s var(--ease); }
+.np-vizname.on { opacity: 1; transform: translate(0, -50%); }
+/* the scrolling title passes in front of the visualizers (not of the cover): dark letters cut
+   through the light of the visualizer, otherwise the faint accent text would vanish into it */
+.np.viz-on .np-marquee { z-index: 2; opacity: .55; }
+.np.viz-on .np-marquee-track { color: var(--bg); }

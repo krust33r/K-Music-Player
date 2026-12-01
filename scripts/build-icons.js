@@ -34,6 +34,8 @@ const ICONS = {
   volume: 'volume-2',
   volumeOff: 'volume-x',
   close: 'chevron-down',
+  up: 'chevron-up',
+  shrink: 'minimize-2',
   folder: 'folder',
   folderPlus: 'folder-plus',
   arrow: 'arrow-down',

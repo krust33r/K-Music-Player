@@ -96,10 +96,18 @@
 
   <section id="np" class="np" aria-hidden="true">
     <div class="np-bg"></div>
+    <!-- audio visualizers (visualizer.js): 2D and WebGL drawing surfaces, under the content -->
+    <canvas class="np-viz" id="np-viz2d" hidden></canvas>
+    <canvas class="np-viz" id="np-vizgl" hidden></canvas>
+    <div class="np-vizsel" id="np-vizsel">
+      <button class="np-vizbtn" id="viz-prev" title="Visualiseur précédent (↑)" data-i18n-title="Visualiseur précédent (↑)"><i data-icon="up"></i></button>
+      <span class="np-vizn" id="viz-n">01</span>
+      <button class="np-vizbtn" id="viz-next" title="Visualiseur suivant (↓)" data-i18n-title="Visualiseur suivant (↓)"><i data-icon="close"></i></button>
+    </div>
+    <div class="np-vizname" id="viz-name"></div>
     <img class="np-sigle" data-brand="sigle" alt="" draggable="false">
     <div class="np-marquee" aria-hidden="true"><div class="np-marquee-track" id="np-marquee"></div></div>
     <div class="np-drag"></div>
-    <button class="np-close" id="np-close" title="Fermer (Échap)" data-i18n-title="Fermer (Échap)"><i data-icon="close"></i><span data-i18n="Fermer">Fermer</span></button>
     <div class="np-inner">
       <div class="np-art">
         <div class="vinyl"><div class="vinyl-disc"><div class="vinyl-label" id="np-vinyl-label"></div></div></div>
