@@ -55,6 +55,7 @@ const ICONS = {
   pencil: 'pencil',
   imagePlus: 'image-plus',
   mosaic: 'layout-grid',
+  radio: 'radio',
 };
 
 // Window control glyphs, drawn for this app (Lucide's minus / square / x have different
@@ -65,6 +66,9 @@ const CUSTOM = {
   winMax: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
   winRestore: '<rect x="6" y="9" width="9" height="9" rx="1.5"/><path d="M9 9V7.5A1.5 1.5 0 0 1 10.5 6h6A1.5 1.5 0 0 1 18 7.5v6a1.5 1.5 0 0 1-1.5 1.5H15"/>',
   winClose: '<path d="M7 7l10 10M17 7L7 17"/>',
+  // full screen: two diagonal arrows pointing out / in (same 12x12 box)
+  winFull: '<path d="M14 6h4v4M18 6l-5 5M10 18H6v-4M6 18l5-5"/>',
+  winFullExit: '<path d="M13 7v4h4M13 11l5-5M11 17v-4H7M11 13l-5 5"/>',
 };
 
 const dir = path.join(__dirname, '..', 'node_modules', 'lucide-static', 'icons');

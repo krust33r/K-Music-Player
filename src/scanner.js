@@ -102,7 +102,7 @@ async function readTrack(file, stat, coversDir) {
     path: file,
     mtime: stat.mtimeMs,
     size: stat.size,
-    added: Date.now(),
+    added: fileDate(stat),
     title: c.title || base,
     artist,
     albumArtist: c.albumArtist || c.albumartist || (c.compilation ? 'Artistes divers' : artist),
@@ -151,10 +151,11 @@ async function scan(roots, previous, coversDir, onProgress) {
         const stat = await fsp.stat(file);
         const prev = prevByPath.get(file);
         if (prev && prev.mtime === stat.mtimeMs && prev.size === stat.size) {
+          prev.added = Math.min(prev.added || Infinity, fileDate(stat)); // libraries scanned before the file dates were used
           result.push(prev);
         } else {
           const t = await readTrack(file, stat, coversDir);
-          if (prev) t.added = prev.added;
+          if (prev) t.added = Math.min(prev.added || Infinity, t.added);
           result.push(t);
         }
       } catch (err) {
@@ -168,6 +169,14 @@ async function scan(roots, previous, coversDir, onProgress) {
   return result;
 }
 
+// When a file arrived in the library: the older of its creation and modification dates (a copy
+// gets a new creation date but keeps its modification date; a tag edit changes the modification
+// date but not the creation one), never later than now.
+function fileDate(stat) {
+  const d = [stat.birthtimeMs, stat.mtimeMs].filter((x) => x > 0);
+  return Math.min(Date.now(), ...d);
+}
+
 // Re-reads a few files after their tags were edited (keeps their "added" date).
 async function rereadFiles(paths, previous, coversDir) {
   folderCoverCache.clear();
@@ -177,7 +186,7 @@ async function rereadFiles(paths, previous, coversDir) {
     try {
       const t = await readTrack(file, await fsp.stat(file), coversDir);
       const prev = prevByPath.get(file);
-      if (prev) t.added = prev.added;
+      if (prev) t.added = Math.min(prev.added || Infinity, t.added);
       out.push(t);
     } catch (err) {
       console.warn('[reread] failed', file, err.message);

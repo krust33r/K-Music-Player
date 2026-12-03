@@ -49,10 +49,13 @@ const PATHS = {
   "pencil": "<path d=\"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z\" /> <path d=\"m15 5 4 4\" />",
   "imagePlus": "<path d=\"M16 5h6\" /> <path d=\"M19 2v6\" /> <path d=\"M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5\" /> <path d=\"m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21\" /> <circle cx=\"9\" cy=\"9\" r=\"2\" />",
   "mosaic": "<rect width=\"7\" height=\"7\" x=\"3\" y=\"3\" rx=\"1\" /> <rect width=\"7\" height=\"7\" x=\"14\" y=\"3\" rx=\"1\" /> <rect width=\"7\" height=\"7\" x=\"14\" y=\"14\" rx=\"1\" /> <rect width=\"7\" height=\"7\" x=\"3\" y=\"14\" rx=\"1\" />",
+  "radio": "<path d=\"M16.247 7.761a6 6 0 0 1 0 8.478\" /> <path d=\"M19.075 4.933a10 10 0 0 1 0 14.134\" /> <path d=\"M4.925 19.067a10 10 0 0 1 0-14.134\" /> <path d=\"M7.753 16.239a6 6 0 0 1 0-8.478\" /> <circle cx=\"12\" cy=\"12\" r=\"2\" />",
   "winMin": "<path d=\"M6 12h12\"/>",
   "winMax": "<rect x=\"6\" y=\"6\" width=\"12\" height=\"12\" rx=\"2\"/>",
   "winRestore": "<rect x=\"6\" y=\"9\" width=\"9\" height=\"9\" rx=\"1.5\"/><path d=\"M9 9V7.5A1.5 1.5 0 0 1 10.5 6h6A1.5 1.5 0 0 1 18 7.5v6a1.5 1.5 0 0 1-1.5 1.5H15\"/>",
-  "winClose": "<path d=\"M7 7l10 10M17 7L7 17\"/>"
+  "winClose": "<path d=\"M7 7l10 10M17 7L7 17\"/>",
+  "winFull": "<path d=\"M14 6h4v4M18 6l-5 5M10 18H6v-4M6 18l5-5\"/>",
+  "winFullExit": "<path d=\"M13 7v4h4M13 11l5-5M11 17v-4H7M11 13l-5 5\"/>"
 };
 
 // Returns an inline SVG on Lucide's 24px grid; stroke width comes from CSS.

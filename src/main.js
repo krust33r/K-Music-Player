@@ -6,6 +6,9 @@ const fsp = require('fs/promises');
 const { Readable } = require('stream');
 const { scan, rereadFiles } = require('./scanner');
 const tagfix = require('./tagfix');
+const { DiscordPresence } = require('./discord');
+const { ArtistInfo } = require('./artistinfo');
+const { initUpdater } = require('./updater');
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'kmp', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } },
@@ -186,9 +189,11 @@ function createWindow() {
   win.once('ready-to-show', () => win.show());
   // Windows: mouse side buttons arrive as app commands
   // window state for the custom title bar buttons
-  const sendState = () => win.webContents.send('win:state', { maximized: win.isMaximized() });
+  const sendState = () => win.webContents.send('win:state', { maximized: win.isMaximized(), fullscreen: win.isFullScreen() });
   win.on('maximize', sendState);
   win.on('unmaximize', sendState);
+  win.on('enter-full-screen', sendState);
+  win.on('leave-full-screen', sendState);
   win.webContents.on('did-finish-load', sendState);
   win.on('app-command', (_e, cmd) => {
     if (cmd === 'browser-backward') win.webContents.send('nav', 'back');
@@ -230,6 +235,7 @@ ipcMain.on('mini:close', closeMini);
 ipcMain.on('mini:restore', () => { closeMini(); if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
 ipcMain.on('mini:state', (_e, s) => {
   miniState = s;
+  discord.update(s);
   if (mini && !mini.isDestroyed()) mini.webContents.send('mini:state', s);
   updateThumbar();
 });
@@ -378,7 +384,11 @@ ipcMain.handle('library:removeFolder', async (_e, root) => {
 });
 ipcMain.handle('win:minimize', () => win?.minimize());
 ipcMain.handle('win:toggleMaximize', () => (win?.isMaximized() ? win.unmaximize() : win?.maximize()));
+ipcMain.handle('win:toggleFullscreen', () => win?.setFullScreen(!win.isFullScreen()));
 ipcMain.handle('win:close', () => win?.close());
+ipcMain.handle('app:version', () => app.getVersion());
+// automatic updates from the GitHub releases (updater.js)
+initUpdater(() => win, log);
 // Manual window move, for the top of the now-playing overlay, where Chromium's drag regions
 // (-webkit-app-region) are not refreshed. The renderer sends start on press and end on release;
 // in between the window follows the cursor. A maximized window is restored under the cursor
@@ -471,6 +481,50 @@ let lastfm = null;
 const lf = (fn) => async (_e, ...args) => {
   try { return { ok: true, data: await fn(...args) }; } catch (e) { return { ok: false, error: trErr(e.message) }; }
 };
+/* ---- enriched artist pages (artistinfo.js): MusicBrainz + Deezer, cached ---- */
+let artistInfo = null;
+ipcMain.handle('artist:photo', ok((name, titles) => {
+  artistInfo ||= new ArtistInfo(DATA(), log);
+  return artistInfo.photo(String(name || ''), Array.isArray(titles) ? titles.map(String).slice(0, 500) : []);
+}));
+ipcMain.handle('artist:info', ok((name, titles) => {
+  artistInfo ||= new ArtistInfo(DATA(), log);
+  return artistInfo.get(String(name || ''), Array.isArray(titles) ? titles.map(String).slice(0, 500) : []);
+}));
+
+/* ---- listening log (plays.log): one line per listen, appended, never rewritten ----
+   A listen counts like a scrobble (half the track or 4 minutes). It feeds the "your listening"
+   statistics of the artist pages. Each line keeps the names, not only the track id, so the
+   statistics survive files being moved or renamed. */
+const PLAYS_FILE = () => path.join(DATA(), 'plays.log');
+let plays = null;
+function loadPlays() {
+  if (plays) return plays;
+  plays = [];
+  try {
+    for (const line of fs.readFileSync(PLAYS_FILE(), 'utf8').split('\n')) {
+      if (!line) continue;
+      try { plays.push(JSON.parse(line)); } catch {} // a damaged line (crash while writing) is skipped
+    }
+  } catch {}
+  return plays;
+}
+ipcMain.on('plays:add', (_e, p) => {
+  if (!p || typeof p !== 'object') return;
+  const entry = { at: Date.now(), id: String(p.id || ''), t: String(p.t || ''), ar: String(p.ar || ''), aa: String(p.aa || ''), al: String(p.al || ''), d: Math.round(+p.d || 0) };
+  loadPlays().push(entry);
+  fs.appendFile(PLAYS_FILE(), JSON.stringify(entry) + '\n', (err) => { if (err) log('plays.log write failed', err.message); });
+});
+ipcMain.handle('plays:get', () => loadPlays());
+
+/* ---- Discord status (discord.js) ----
+   Application registered on the Discord developer portal: its name is what Discord shows
+   ("Listening to K Music Player"). The ID is public (not a secret). */
+const DISCORD_CLIENT_ID = '1577817311258091663';
+const discord = new DiscordPresence(DISCORD_CLIENT_ID, log);
+// test profiles (KMP_DATA, see devHooks) never touch the real Discord of this computer
+ipcMain.handle('discord:setEnabled', (_e, on) => { discord.setEnabled(on && !process.env.KMP_DATA); return !!DISCORD_CLIENT_ID; });
+
 ipcMain.handle('lastfm:status', lf(() => lastfm.status()));
 ipcMain.handle('lastfm:setCredentials', lf((key, secret) => lastfm.setCredentials(key, secret)));
 ipcMain.handle('lastfm:beginAuth', lf(async () => { const url = await lastfm.beginAuth(); shell.openExternal(url); return url; }));
@@ -579,3 +633,4 @@ app.whenReady().then(async () => {
   watchRoots();
 });
 app.on('window-all-closed', () => app.quit());
+app.on('before-quit', () => discord.setEnabled(false)); // removes the status from Discord

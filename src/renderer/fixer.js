@@ -2,6 +2,7 @@
 // pick the cover, write only what was ticked. Works on ONE album at a time.
 import { icon } from './icons.js';
 import { t as L, locale } from './i18n.js';
+import { matchTracks as pairTracks, analyse, SURE } from './trackmatch.js';
 
 const SOURCES = { musicbrainz: 'MusicBrainz', itunes: 'Apple Music', deezer: 'Deezer' };
 const UNKNOWN = new Set(['', 'album inconnu', 'artiste inconnu', 'artistes divers', 'unknown album', 'unknown artist', 'various artists']);
@@ -113,8 +114,19 @@ export function openFixer(album, ctx) {
     const list = $('.fix-results');
     if (!list) return;
     const errs = Object.entries(state.errors).map(([k, v]) => `<p class="fix-err">${L('{source} indisponible : {error}', { source: SOURCES[k], error: esc(v) })}</p>`).join('');
-    if (!state.results.length) { list.innerHTML = errs + `<p class="fix-empty">${L('Aucun résultat. Essayez une orthographe plus simple.')}</p>`; return; }
-    list.innerHTML = errs + state.results.map((c, i) => `
+    // manual entry, always first: when no database has the album (or nothing useful)
+    const manual = `<button class="fix-cand fix-manual" data-fix="manual">
+        <span class="fix-cand-art">${icon('pencil')}</span>
+        <span class="fix-cand-t"><b>${L('Saisie manuelle')}</b><span>${L('Corriger les tags vous-même, sans base de données')}</span><span class="fix-cand-meta">${L('Pochette, album, artiste, année, genre, label et titres')}</span></span>
+        <span class="fix-src">${L('Manuel')}</span>
+      </button>`;
+    const auto = `<button class="fix-cand fix-auto-card" data-fix="auto" ${state.results.length ? '' : 'disabled'}>
+        <span class="fix-cand-art">${icon('wand')}</span>
+        <span class="fix-cand-t"><b>${L('Correction automatique')}</b><span>${L('Choisit l’édition qui correspond à vos fichiers et combine le meilleur de chaque base')}</span><span class="fix-cand-meta">${L('Un récapitulatif vous permet de tout vérifier avant d’appliquer')}</span></span>
+        <span class="fix-src">${L('Auto')}</span>
+      </button>`;
+    if (!state.results.length) { list.innerHTML = auto + manual + errs + `<p class="fix-empty">${L('Aucun résultat. Essayez une orthographe plus simple.')}</p>`; body.refreshFade?.(); return; }
+    list.innerHTML = auto + manual + errs + state.results.map((c, i) => `
       <button class="fix-cand" data-cand="${i}">
         <span class="fix-cand-art">${c.thumb ? `<img src="${esc(c.thumb)}" alt="" loading="lazy">` : ''}</span>
         <span class="fix-cand-t">
@@ -136,19 +148,106 @@ export function openFixer(album, ctx) {
     body.innerHTML = `<div class="fix-loading"><span class="spinner"></span>${L('Chargement de « {title} » depuis {source}…', { title: esc(c.title), source: SOURCES[c.source] })}</div>`;
     const r = await api.fix.release(c.source, c.id);
     if (!r.ok) { toast(r.error); renderSearch(); return; }
+    state.manual = false;
+    state.auto = null;
     state.candidate = c;
     state.release = r.data;
     if (!state.cover || state.cover.kind !== 'keep') state.cover = c.cover ? { kind: 'url', url: c.cover } : state.cover;
     renderCompare();
   }
 
-  function matchTracks(remote) {
-    const local = album.tracks;
-    const byNum = new Map(remote.map((r) => [`${r.disc || 1}-${r.track}`, r]));
-    const byTitle = new Map(remote.map((r) => [norm(r.title), r]));
-    const numbered = local.every((t) => t.track);
-    return local.map((t, i) => (numbered && byNum.get(`${t.disc || 1}-${t.track}`)) || byTitle.get(norm(t.title)) || remote[i] || null);
+  /* ---- automatic correction ----
+     1. the plausible results (title / artist close) are loaded: up to 4 MusicBrainz, 2 Apple Music,
+        2 Deezer (MusicBrainz one at a time, as it asks);
+     2. each edition is rated by how well YOUR files pair with its tracks (duration, title) and by
+        its track count: the edition you actually have wins (16 tracks Japanese, Deluxe...);
+     3. the fields come from the best editions, each from the source best at it: titles, numbers
+        and label from the winner (MusicBrainz first), the year of the ORIGINAL release, the genre
+        from Apple Music / Deezer (MusicBrainz has few), the largest cover;
+     4. the usual comparison opens, filled in, with the confidence and where each value comes from. */
+  async function runAuto() {
+    const n = album.tracks.length;
+    const quota = { musicbrainz: 4, itunes: 2, deezer: 2 };
+    const pool = [...state.results].filter((c) => c._s >= 3).sort((a, b) => b._s - a._s)
+      .filter((c) => quota[c.source]-- > 0);
+    const list = $('.fix-results');
+    if (!pool.length) { toast(L('Aucun résultat assez proche pour une correction automatique.')); return; }
+    let done = 0;
+    const progress = () => { list.innerHTML = `<div class="fix-loading"><span class="spinner"></span>${L('Analyse de {n} résultats… ({done}/{n})', { n: pool.length, done })}</div>`; };
+    progress();
+    const load = async (c) => { const r = await api.fix.release(c.source, c.id); done++; progress(); return r.ok ? { c, rel: r.data } : null; };
+    const mbs = pool.filter((c) => c.source === 'musicbrainz'), others = pool.filter((c) => c.source !== 'musicbrainz');
+    const loading = Promise.all(others.map(load));
+    const loaded = [];
+    for (const c of mbs) { loaded.push(await load(c)); await new Promise((r) => setTimeout(r, 1100)); }
+    loaded.push(...await loading);
+    // rating: share of your files that pair well, a different track count costs a little
+    const rated = loaded.filter((x) => x && x.rel.tracks?.length).map((x) => {
+      const pairs = pairTracks(album.tracks, x.rel.tracks);
+      const fit = pairs.reduce((sum, p) => sum + (p ? Math.min(p.score, 2.2) / 2.2 : 0), 0) / n;
+      const unmatched = pairs.filter((p) => !p).length;
+      const countCost = x.rel.tracks.length === n ? 0 : Math.min(0.3, (Math.abs(x.rel.tracks.length - n) / n) * 0.5);
+      return { ...x, fit, unmatched, total: fit - countCost + (x.c._s / 7) * 0.1 + (x.c.source === 'musicbrainz' ? 0.03 : 0) };
+    }).sort((a, b) => b.total - a.total);
+    const best = rated[0];
+    if (!best || best.fit < 0.5) { toast(L('Aucune édition ne correspond assez à vos fichiers : choisissez un résultat ou passez en saisie manuelle.')); paintResults(); return; }
+    // the editions close to the best one lend their fields
+    const good = rated.filter((x) => x.fit >= 0.5 && x.total >= best.total - 0.2);
+    const from = (order, get) => { for (const src of order) for (const x of good) if (x.c.source === src && get(x.rel)) return [get(x.rel), x.c.source]; return [null, null]; };
+    const used = {};
+    const merged = { ...best.rel };
+    const mbYears = good.filter((x) => x.c.source === 'musicbrainz' && x.rel.year).map((x) => x.rel.year);
+    const anyYears = good.filter((x) => x.rel.year).map((x) => x.rel.year);
+    if (mbYears.length || anyYears.length) { merged.year = Math.min(...(mbYears.length ? mbYears : anyYears)); used.year = mbYears.length ? 'musicbrainz' : best.c.source; }
+    [merged.genre, used.genre] = from(['itunes', 'deezer', 'musicbrainz'], (r) => r.genre);
+    [merged.label, used.label] = from(['musicbrainz', 'deezer', 'itunes'], (r) => r.label);
+    used.tracks = best.c.source;
+    // the largest cover among the good editions (each one probed)
+    const probe = (url) => new Promise((res) => {
+      const img = new Image(), t = setTimeout(() => res(null), 8000);
+      img.onload = () => { clearTimeout(t); const ratio = img.naturalWidth / img.naturalHeight; res(ratio > 0.9 && ratio < 1.1 ? { url, w: img.naturalWidth } : null); };
+      img.onerror = () => { clearTimeout(t); res(null); };
+      img.src = url;
+    });
+    const covers = (await Promise.all(good.filter((x) => x.c.cover).map(async (x) => ({ ...(await probe(x.c.cover)), source: x.c.source })))).filter((x) => x.url);
+    const cover = covers.sort((a, b) => b.w - a.w)[0];
+    state.manual = false;
+    state.candidate = best.c;
+    state.release = merged;
+    state.auto = {
+      sure: best.fit >= 0.85 && best.unmatched === 0,
+      used, cover: cover ? { source: cover.source, w: cover.w } : null,
+    };
+    // the album has no cover: the best one is chosen; otherwise yours stays (the new one is offered)
+    if (cover && !album.cover) state.cover = { kind: 'url', url: cover.url };
+    if (cover) state.autoCover = cover.url;
+    renderCompare();
   }
+
+  // manual entry: the "release" is the album as it is; every field is then edited by hand
+  function pickManual() {
+    state.manual = true;
+    state.auto = null;
+    state.candidate = { source: 'manual' };
+    const first = album.tracks[0];
+    state.release = {
+      title: album.title, artist: album.artist, year: album.year, genre: album.genres[0], label: first.label,
+      tracks: album.tracks.map((t) => ({ title: t.title, track: t.track, disc: t.disc || 1, duration: t.duration })),
+      discCount: Math.max(1, ...album.tracks.map((t) => t.disc || 1)),
+    };
+    renderCompare();
+  }
+
+  // each file paired with a track of the release by its content (duration, title), not its
+  // number (trackmatch.js); kept in state.pairs with the confidence of each pairing
+  function matchTracks(remote) {
+    state.pairs = state.manual
+      ? album.tracks.map((_, i) => ({ r: remote[i], score: 9 })) // the album itself, track by track
+      : pairTracks(album.tracks, remote);
+    return state.pairs.map((p) => p?.r || null);
+  }
+  // "7", or "2-07" on a multi-disc album
+  const numStr = (disc, track, multi) => (!track ? '' : multi ? `${disc || '?'}-${String(track).padStart(2, '0')}` : String(track));
 
   function renderCompare() {
     const rel = state.release, c = state.candidate;
@@ -159,7 +258,7 @@ export function openFixer(album, ctx) {
       ['year', L('Année'), album.year, rel.year],
       ['genre', L('Genre'), album.genres[0], rel.genre],
       ['label', L('Label'), first.label, rel.label],
-    ].filter(([, , , next]) => next != null && next !== '');
+    ].map(([k, label, cur, next]) => [k, label, cur, next != null && next !== '' ? next : (isMissing(cur) ? '' : cur)]); // nothing proposed: the current value, to edit by hand
     const matched = matchTracks(rel.tracks);
     const multiDisc = rel.discCount > 1;
 
@@ -168,35 +267,62 @@ export function openFixer(album, ctx) {
       const same = exact(cur, next);
       const checked = !same && isMissing(cur);
       return `<label class="fix-row ${same ? 'same' : ''}">
-        <input type="checkbox" data-field="${key}" ${checked ? 'checked' : ''} ${same ? 'disabled' : ''}>
+        <input type="checkbox" data-field="${key}" ${checked ? 'checked' : ''}>
         <span class="fix-k">${label}</span>
         <span class="fix-cur">${isMissing(cur) ? `<em>${L('vide')}</em>` : esc(cur)}</span>
         ${icon('arrowRight', 'fix-arrow')}
-        ${same ? `<span class="fix-same">${L('Identique')}</span>` : `<input class="fix-next" data-value="${key}" value="${esc(next)}" spellcheck="false">`}
+        <input class="fix-next" data-value="${key}" value="${esc(next ?? '')}" spellcheck="false" placeholder="${same ? L('Identique') : ''}">
       </label>`;
     };
-    const trackRow = (t, i) => {
-      const r = matched[i];
-      if (!r) return `<div class="fix-row same"><input type="checkbox" disabled><span class="fix-k">${t.track || '–'}</span><span class="fix-cur">${esc(t.title)}</span>${icon('arrowRight', 'fix-arrow')}<span class="fix-same">${L('Aucune correspondance')}</span></div>`;
-      const titleMissing = t.title === baseName(t.path);
-      const same = exact(t.title, r.title) && t.track === r.track && (!multiDisc || (t.disc || 1) === r.disc);
-      const checked = !same && (titleMissing || !t.track);
-      const durWarn = t.duration && r.duration && Math.abs(t.duration - r.duration) > 6
-        ? `<span class="fix-warn" title="${L('Durée locale {local} / proposée {remote} : édition peut-être différente', { local: fmtTime(t.duration), remote: fmtTime(r.duration) })}">${fmtTime(t.duration)} ≠ ${fmtTime(r.duration)}</span>` : '';
-      return `<label class="fix-row ${same ? 'same' : ''}">
-        <input type="checkbox" data-track="${i}" ${checked ? 'checked' : ''} ${same ? 'disabled' : ''}>
-        <span class="fix-k">${multiDisc ? `${r.disc}.` : ''}${r.track}</span>
-        <span class="fix-cur">${t.track ? `${t.track}. ` : ''}${esc(t.title)}</span>
+    // a track: its number (and disc) and its title, each with its own tick. The number is ticked
+    // by default when the pairing is sure and the file's number is missing or different (a
+    // track in the wrong order); the title when the file has none (only its file name).
+    const info = analyse(album.tracks, rel.tracks, state.pairs, multiDisc);
+    const trackRow = (i) => {
+      const t = album.tracks[i], p = state.pairs[i], r = p?.r;
+      const curNum = numStr(t.disc, t.track, multiDisc);
+      const newNum = r ? numStr(r.disc, r.track, multiDisc) : curNum;
+      const numSame = !r || (t.track === r.track && (!multiDisc || (t.disc || 1) === r.disc));
+      const titleNext = r ? r.title : t.title;
+      const titleSame = exact(t.title, titleNext);
+      const numChecked = !!r && !numSame && p.score >= SURE;
+      const titleChecked = !!r && !titleSame && t.title === baseName(t.path);
+      const moved = !!r && !!t.track && !numSame;
+      const warn = !r ? `<span class="fix-warn">${L('Aucune correspondance')}</span>`
+        : t.duration && r.duration && Math.abs(t.duration - r.duration) > 6
+          ? `<span class="fix-warn" title="${L('Durée locale {local} / proposée {remote} : édition peut-être différente', { local: fmtTime(t.duration), remote: fmtTime(r.duration) })}">${fmtTime(t.duration)} ≠ ${fmtTime(r.duration)}</span>` : '';
+      return `<div class="fix-row fix-trow ${numSame && titleSame ? 'same' : ''} ${moved ? 'moved' : ''}">
+        <input type="checkbox" data-tnum-cb="${i}" ${numChecked ? 'checked' : ''} title="${L('Corriger le numéro')}">
+        <span class="fix-num"><span class="fix-numcur" title="${L('Numéro actuel')}">${curNum || '–'}</span>${icon('arrowRight', 'fix-arrow')}<input class="fix-numnext" data-tnum="${i}" value="${newNum}" spellcheck="false" title="${multiDisc ? L('Disque-piste, par exemple 2-07') : L('Numéro de piste')}"></span>
+        <input type="checkbox" data-track="${i}" ${titleChecked ? 'checked' : ''} title="${L('Corriger le titre')}">
+        <span class="fix-cur">${esc(t.title)}</span>
         ${icon('arrowRight', 'fix-arrow')}
-        ${same ? `<span class="fix-same">${L('Identique')}</span>` : `<input class="fix-next" data-tvalue="${i}" value="${esc(r.title)}" spellcheck="false">`}
-        ${durWarn}
-      </label>`;
+        <input class="fix-next" data-tvalue="${i}" value="${esc(titleNext)}" spellcheck="false">
+        ${warn}
+      </div>`;
     };
+    // rows in the order the release gives (the order the album will have), unpaired files last
+    const order = album.tracks.map((_, i) => i).sort((a, b) => {
+      const ra = state.pairs[a]?.r, rb = state.pairs[b]?.r;
+      if (!ra || !rb) return (!ra) - (!rb) || a - b;
+      return (ra.disc || 1) - (rb.disc || 1) || ra.track - rb.track;
+    });
+    const missingNum = album.tracks.filter((t, i) => state.pairs[i] && !t.track).length;
+    const notes = [];
+    if (info.moved.length) notes.push(`<p class="fix-info">${L(info.moved.length > 1 ? '{n} pistes semblent dans le mauvais ordre : leur numéro est proposé à la correction.' : '{n} piste semble dans le mauvais ordre : son numéro est proposé à la correction.', { n: info.moved.length })}</p>`);
+    if (missingNum) notes.push(`<p class="fix-info">${L(missingNum > 1 ? '{n} pistes sans numéro : il est proposé.' : '{n} piste sans numéro : il est proposé.', { n: missingNum })}</p>`);
+    if (!state.manual && (info.otherEdition || info.countDiff)) {
+      const parts = [];
+      if (info.countDiff) parts.push(L('Ce résultat compte {remote} titres, votre album {local}.', { remote: rel.tracks.length, local: album.tracks.length }));
+      if (info.otherEdition) parts.push(L("Plusieurs durées ou titres ne correspondent pas : c'est peut-être une autre édition, essayez un autre résultat."));
+      notes.push(`<p class="fix-alert">${parts.join(' ')}</p>`);
+    }
 
     // cover choices: current, the chosen release, then every other cover found
     const covers = [];
     if (album.cover) covers.push({ kind: 'keep', src: thumb(album.cover), label: L('Actuelle') });
     if (c.cover) covers.push({ kind: 'url', url: c.cover, src: c.thumb || c.cover, label: SOURCES[c.source] });
+    if (state.auto?.cover && state.autoCover && state.autoCover !== c.cover) covers.push({ kind: 'url', url: state.autoCover, src: state.autoCover, label: SOURCES[state.auto.cover.source] });
     const seen = new Set(covers.map((x) => x.url));
     for (const o of state.results) {
       if (o.cover && !seen.has(o.cover) && o._s >= 3) { seen.add(o.cover); covers.push({ kind: 'url', url: o.cover, src: o.thumb || o.cover, label: SOURCES[o.source] }); }
@@ -208,7 +334,20 @@ export function openFixer(album, ctx) {
 
     body.innerHTML = `
       <button class="fix-back" data-fix="back">${icon('back')} ${L('Autres résultats')}</button>
-      <div class="fix-chosen"><span class="fix-src fix-src-${c.source}">${SOURCES[c.source]}</span> ${esc(rel.title)} — ${esc(rel.artist || '')} ${rel.year ? `· ${rel.year}` : ''} · ${L('{n} titres', { n: rel.tracks.length })}</div>
+      ${state.auto ? `<div class="fix-autohead">
+        <span class="fix-src fix-src-auto">${L('Auto')}</span>
+        <span class="fix-conf ${state.auto.sure ? 'sure' : 'check'}">${state.auto.sure ? L('Sûr') : L('À vérifier')}</span>
+        <span>${state.auto.sure ? L('Toutes vos pistes correspondent à cette édition.') : L('Une partie seulement de vos pistes correspond : vérifiez avant d’appliquer.')}</span>
+      </div>
+      <p class="fix-autosrc">${[
+        L('Titres et numéros : {s}', { s: SOURCES[state.auto.used.tracks] }),
+        state.auto.used.year && L('Année (sortie originale) : {s}', { s: SOURCES[state.auto.used.year] }),
+        state.auto.used.genre && L('Genre : {s}', { s: SOURCES[state.auto.used.genre] }),
+        state.auto.used.label && L('Label : {s}', { s: SOURCES[state.auto.used.label] }),
+        state.auto.cover && L('Pochette : {s} {w}×{w}', { s: SOURCES[state.auto.cover.source], w: state.auto.cover.w }),
+      ].filter(Boolean).join(' · ')}</p>` : ''}
+      <div class="fix-chosen">${state.manual ? `<span class="fix-src">${L('Manuel')}</span> ${L('Modifiez les champs voulus : chaque ligne modifiée est cochée.')}`
+        : `<span class="fix-src fix-src-${c.source}">${SOURCES[c.source]}</span> ${esc(rel.title)} — ${esc(rel.artist || '')} ${rel.year ? `· ${rel.year}` : ''} · ${L('{n} titres', { n: rel.tracks.length })}`}</div>
 
       <section class="fix-sec">
         <h3>${L('Pochette')}</h3>
@@ -226,7 +365,9 @@ export function openFixer(album, ctx) {
 
       <section class="fix-sec">
         <h3>${L('Titres')} <span class="fix-bulk"><button data-fix="all">${L('Tout cocher')}</button><button data-fix="none">${L('Tout décocher')}</button></span></h3>
-        ${album.tracks.map(trackRow).join('')}
+        ${notes.join('')}
+        <div class="fix-thead"><span></span><span>${L('N°')}</span><span></span><span>${L('Titre actuel → proposé')}</span></div>
+        ${order.map(trackRow).join('')}
       </section>`;
 
     // show the real resolution of each cover
@@ -239,7 +380,13 @@ export function openFixer(album, ctx) {
       img.addEventListener('error', () => img.parentElement.classList.add('broken'));
     });
     body.addEventListener('change', updateFoot);
-    body.addEventListener('input', updateFoot);
+    body.addEventListener('input', (e) => {
+      const row = e.target.closest('.fix-row');
+      const cb = e.target.dataset.tnum != null ? row?.querySelector('[data-tnum-cb]')
+        : e.target.classList.contains('fix-next') ? row?.querySelector('input[type=checkbox]:not([data-tnum-cb])') : null;
+      if (cb) cb.checked = true; // edited: ticked
+      updateFoot();
+    });
     updateFoot();
     body.scrollTop = 0;
     body.refreshFade?.();
@@ -250,17 +397,24 @@ export function openFixer(album, ctx) {
     body.querySelectorAll('input[data-field]:checked').forEach((cb) => {
       fields[cb.dataset.field] = body.querySelector(`[data-value="${cb.dataset.field}"]`).value.trim();
     });
-    const matched = matchTracks(state.release.tracks);
-    const multiDisc = state.release.discCount > 1;
-    const total = state.release.tracks.filter((r) => (r.disc || 1) === 1).length;
+    const rel = state.release;
+    const multiDisc = rel.discCount > 1;
+    const total = rel.tracks.filter((r) => (r.disc || 1) === 1).length;
     const writes = album.tracks.map((t, i) => {
       const f = { ...fields };
-      const cb = body.querySelector(`input[data-track="${i}"]`);
-      if (cb?.checked && matched[i]) {
-        f.title = body.querySelector(`[data-tvalue="${i}"]`).value.trim();
-        f.track = matched[i].track;
-        f.trackCount = multiDisc ? state.release.tracks.filter((r) => r.disc === matched[i].disc).length : total;
-        if (multiDisc) { f.disc = matched[i].disc; f.discCount = state.release.discCount; }
+      if (body.querySelector(`input[data-track="${i}"]`)?.checked) f.title = body.querySelector(`[data-tvalue="${i}"]`).value.trim();
+      if (body.querySelector(`input[data-tnum-cb="${i}"]`)?.checked) {
+        // "7" or "2-07" (disc-track)
+        const v = body.querySelector(`[data-tnum="${i}"]`).value.trim();
+        const dt = v.match(/^(\d+)\s*[-./:]\s*(\d+)$/), only = /^\d+$/.test(v);
+        const r = state.pairs?.[i]?.r;
+        const disc = dt ? +dt[1] : only && multiDisc ? (r?.disc || t.disc || 1) : null;
+        const track = dt ? +dt[2] : only ? +v : 0;
+        if (track > 0) {
+          f.track = track;
+          if (!state.manual) f.trackCount = multiDisc ? rel.tracks.filter((x) => (x.disc || 1) === (disc || 1)).length : total;
+          if (disc) { f.disc = disc; if (!state.manual && multiDisc) f.discCount = rel.discCount; }
+        }
       }
       return { path: t.path, fields: f };
     });
@@ -323,12 +477,14 @@ export function openFixer(album, ctx) {
       return updateFoot();
     }
     switch (el.dataset.fix) {
-      case 'back': state.release = null; return renderSearch();
+      case 'back': state.release = null; state.manual = false; state.auto = null; return renderSearch();
+      case 'manual': return pickManual();
+      case 'auto': return runAuto();
       case 'cancel': return close();
       case 'apply': return apply();
       case 'restore': return restore();
       case 'all': case 'none':
-        body.querySelectorAll('input[data-track]:not(:disabled)').forEach((cb) => { cb.checked = el.dataset.fix === 'all'; });
+        body.querySelectorAll('input[data-track], input[data-tnum-cb]').forEach((cb) => { cb.checked = el.dataset.fix === 'all'; });
         return updateFoot();
       case 'file': {
         const r = await api.fix.pickCover();

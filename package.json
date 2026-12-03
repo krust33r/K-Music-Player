@@ -1,15 +1,15 @@
 {
   "name": "k-music-player",
   "productName": "K Music Player",
-  "version": "0.1.23",
-  "description": "Un lecteur de musique minimaliste centrÃƒÂ© sur l'esthÃƒÂ©tique et les mÃƒÂ©tadonnÃƒÂ©es.",
+  "version": "0.1.37",
+  "description": "Un lecteur de musique minimaliste centré sur l'esthétique et les métadonnées.",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
     "icons": "node scripts/build-icons.js",
     "preview": "node scripts/preview-server.js",
     "app-icon": "electron scripts/build-app-icon.js",
-    "dist": "electron-builder --win nsis --x64"
+    "dist": "electron-builder --win nsis --x64 --publish never"
   },
   "license": "ISC",
   "type": "commonjs",
@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",
+    "electron-updater": "^6.8.11",
     "music-metadata": "^13.0.3",
     "node-taglib-sharp": "^6.0.3"
   },
@@ -65,6 +66,13 @@
       ],
       "deleteAppDataOnUninstall": false,
       "artifactName": "K-Music-Player-Setup-${version}.${ext}"
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "krust33r",
+        "repo": "K-Music-Player"
+      }
+    ]
   }
 }

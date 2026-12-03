@@ -83,6 +83,7 @@ const ICON = {
   arrow: icon('arrow'),
   disc: icon('disc'),
   ext: icon('ext'),
+  radio: icon('radio'),
   x: icon('x'),
   refresh: icon('refresh'),
   wand: icon('wand'),
@@ -208,6 +209,7 @@ function buildIndex() {
   genres = [...gm.values()];
   genreByName = new Map(genres.map((g) => [norm(g.name), g]));
 
+  computeSortGroups();
   years = new Map();
   for (const a of albums) if (a.year) (years.get(a.year) || years.set(a.year, []).get(a.year)).push(a);
 
@@ -278,19 +280,206 @@ function countUp(el, to, dec) {
   requestAnimationFrame(step);
 }
 
+/* ---- groups of the albums / artists views ----
+   Each sort shows its items in groups (letter, year, month added, genre, tiers), their headers
+   stuck at the top while scrolling. The genre of an album is its first genre,
+   written the same way whatever the tags say ("Black  Metal", "black Metal" -> "Black Metal");
+   a genre held by a single album goes to "Other genres", "Unknown genre" counts as none. */
+const OTHER_GENRES = '\u0001other';
+const genreKeyOf = (g) => norm(g).replace(/[^a-z0-9]+/g, '');
+const NO_GENRE = new Set(['', 'unknown', 'unknowngenre', 'genreinconnu', 'inconnu', 'none', 'other', 'misc', 'genre']);
+function computeSortGroups() {
+  const spell = new Map(), count = new Map();
+  for (const a of albums) {
+    const g = a.genres[0], k = g ? genreKeyOf(g) : '';
+    if (NO_GENRE.has(k)) continue;
+    count.set(k, (count.get(k) || 0) + 1);
+    const m = spell.get(k) || new Map();
+    const tidy = g.trim().replace(/\s+/g, ' ');
+    m.set(tidy, (m.get(tidy) || 0) + 1);
+    spell.set(k, m);
+  }
+  const best = (k) => [...spell.get(k)].sort((x, y) => y[1] - x[1] || (/[A-Z]/.test(y[0][0]) - /[A-Z]/.test(x[0][0])))[0][0];
+  for (const a of albums) {
+    const g = a.genres[0], k = g ? genreKeyOf(g) : '';
+    a._g = NO_GENRE.has(k) ? null : count.get(k) < 2 ? OTHER_GENRES : best(k);
+  }
+  // an artist's genre: the one most of their albums have
+  for (const ar of artists) {
+    const c = new Map();
+    for (const a of ar.albums) if (a._g && a._g !== OTHER_GENRES) c.set(a._g, (c.get(a._g) || 0) + 1);
+    ar._g = [...c].sort((x, y) => y[1] - x[1])[0]?.[0] ?? (ar.albums.some((a) => a._g === OTHER_GENRES) ? OTHER_GENRES : null);
+  }
+}
+const genreLabel = (g) => (g === OTHER_GENRES ? L('Autres genres') : g || L('Sans genre'));
+const genreLast = (g) => (g === OTHER_GENRES ? 1 : g ? 0 : 2); // "other genres", then "no genre", always at the end
+
+// play counts, from the listening log (plays.log), by album and by artist
+const playCounts = { album: new Map(), artist: new Map(), version: 0 };
+const albumPlayKey = (artist, album) => `${titleKey(artist)}\n${titleKey(album)}`;
+function countPlay(p) {
+  const ak = albumPlayKey(p.aa || p.ar, p.al), rk = titleKey(p.aa || p.ar);
+  playCounts.album.set(ak, (playCounts.album.get(ak) || 0) + 1);
+  playCounts.artist.set(rk, (playCounts.artist.get(rk) || 0) + 1);
+  playCounts.version++;
+}
+const albumPlayCount = (a) => playCounts.album.get(albumPlayKey(a.artist, a.title)) || 0;
+const artistPlayCount = (ar) => playCounts.artist.get(titleKey(ar.name)) || 0;
+const qualityRank = (a) => (a.hires ? 2 : a.lossless ? 1 : 0);
+
+const monthFmt = () => new Intl.DateTimeFormat(locale(), { month: 'long', year: 'numeric' });
+const capFirst = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+// A-Z; digits and signs: '#'; other scripts (Cyrillic, Japanese...): one group of their own
+const OTHER_SCRIPTS = '\u0002';
+// Latin letters that do not break down into a base letter (Æther, Øyvind, Łódź...) go with it,
+// as the alphabetical sort puts them there
+const LATIN_EXTRA = { Æ: 'A', Ø: 'O', Œ: 'O', ß: 'S', Đ: 'D', Ð: 'D', Ł: 'L', Þ: 'T', Ħ: 'H', Ŧ: 'T', 'ẞ': 'S' };
+const letterOf = (s) => {
+  let c = norm(s).charAt(0).toUpperCase();
+  c = LATIN_EXTRA[c] || c;
+  return /[A-Z]/.test(c) ? c : /\p{L}/u.test(c) ? OTHER_SCRIPTS : '#';
+};
+// '#' always first, other scripts always last, whatever the direction (letter groups stay whole)
+const letterRank = (s) => { const l = letterOf(s); return l === '#' ? -1 : l === OTHER_SCRIPTS ? 1 : 0; };
+const letterLabel = (s) => { const l = letterOf(s); return l === OTHER_SCRIPTS ? L('Autres écritures') : l; };
+const tierOf = (n, steps) => steps.find(([min]) => n >= min)[1];
+const PLAY_TIERS = [[50, '50 écoutes et plus'], [10, '10 à 49 écoutes'], [1, '1 à 9 écoutes'], [0, 'Jamais écoutés']];
+// the group of an item for the sort on screen (null: no groups)
+function groupOf(kind, key, x) {
+  if (kind === 'albums') {
+    switch (key) {
+      case 'artist': return letterLabel(sortName(x.artist));
+      case 'title': return letterLabel(x.title);
+      case 'year': return x.year ? String(x.year) : L('Sans date');
+      case 'genre': return genreLabel(x._g);
+      case 'added': return x.added ? capFirst(monthFmt().format(x.added)) : L('Sans date');
+      case 'plays': return L(tierOf(albumPlayCount(x), PLAY_TIERS));
+      case 'quality': return [L('Compressé'), L('Sans perte'), 'Hi-Res'][qualityRank(x)];
+    }
+  } else if (kind === 'artists') {
+    switch (key) {
+      case 'name': return letterLabel(sortName(x.name));
+      case 'albums': return L(tierOf(x.albums.length, [[10, '10 albums et plus'], [5, '5 à 9 albums'], [2, '2 à 4 albums'], [1, '1 album']]));
+      case 'tracks': return L(tierOf(x.tracks, [[100, '100 titres et plus'], [50, '50 à 99 titres'], [10, '10 à 49 titres'], [0, 'Moins de 10 titres']]));
+      case 'plays': return L(tierOf(artistPlayCount(x), PLAY_TIERS));
+      case 'genre': return genreLabel(x._g);
+    }
+  }
+  return null;
+}
+
+// a sorted list shown in groups (albums and artists views, genre pages)
+function groupedList(list, kind, card, unitOne, unitMany) {
+  const key = sortState[kind].key;
+  const groups = [];
+  for (const x of list) {
+    const g = groupOf(kind, key, x);
+    if (!groups.length || groups[groups.length - 1].k !== g) groups.push({ k: g, items: [] });
+    groups[groups.length - 1].items.push(x);
+  }
+  if (groups.length === 1 && groups[0].k == null) return `<div class="grid">${chunked(list, card)}</div>`;
+  jumpGroups = groups.length >= 4 ? { list: groups.map((g) => ({ label: g.k, n: g.items.length })), one: unitOne, many: unitMany } : null;
+  const jump = jumpGroups ? ` class="jumpable" title="${L('Aller à un autre groupe')}"` : '';
+  const groupHtml = (g) => `<section class="group" data-group="${groups.indexOf(g)}"><div class="group-label"><h3${jump}>${esc(g.k)}</h3><span>${plural(g.items.length, unitOne, unitMany)}</span></div>
+    <div class="grid">${g.items.map(card).join('')}</div></section>`;
+  // whole groups per slice: the first slice holds at least ~72 items
+  let firstGroups = 0, n = 0;
+  const need = Math.max(72, Math.ceil(screenCapacity() * 1.5));
+  while (firstGroups < groups.length && n < need) n += groups[firstGroups++].items.length;
+  return groups.slice(0, firstGroups).map(groupHtml).join('') + chunked(groups.slice(firstGroups), groupHtml, 0, 1);
+}
+
+/* jump grid: a click on a group header (the big "A", "2009", "Black Metal"...) opens, over the
+   view, a panel with every group of the page and its count; a click on one goes there. A click
+   in the empty area around the panel, or Esc, closes it. */
+let jumpGroups = null; // [{ label, n }] of the page on screen, with its unit words
+function openJumpGrid(fromIndex) {
+  if (!jumpGroups) return;
+  closeJumpGrid();
+  const { list, one, many } = jumpGroups;
+  // the size of the tiles follows the labels (letters, years, words), the end groups aside
+  const special = new Set([L('Autres écritures'), L('Autres genres'), L('Sans genre'), L('Sans date')]);
+  const longest = Math.max(...list.filter((g) => !special.has(g.label)).map((g) => g.label.length));
+  const size = longest <= 2 ? 'short' : longest <= 4 ? 'mid' : 'long';
+  const el = document.createElement('div');
+  el.className = 'jump-grid';
+  el.innerHTML = `<div class="jump-panel ${size}">
+    <div class="jump-head"><div class="eyebrow">${L('Aller à')}</div></div>
+    <div class="jump-list scroll-fade">${list.map((g, i) => `<button class="jump-item ${i === fromIndex ? 'on' : ''} ${special.has(g.label) ? 'end' : ''}" data-jump="${i}" title="${esc(g.label)}"><b>${esc(g.label)}</b><span>${size === 'short' && !special.has(g.label) ? nf.format(g.n) : plural(g.n, one, many)}</span></button>`).join('')}</div>
+  </div>`;
+  const r = view.getBoundingClientRect();
+  // inside the view's own left / top border (1px), so the blur leaves it visible
+  Object.assign(el.style, { left: `${r.left + 1}px`, top: `${r.top + 1}px`, width: `${r.width - 1}px`, height: `${r.height - 1}px` });
+  el.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-jump]');
+    if (b) { jumpToGroup(+b.dataset.jump); closeJumpGrid(); return; }
+    if (!e.target.closest('.jump-panel')) closeJumpGrid(); // the empty area around the panel
+  });
+  document.body.appendChild(el);
+  bindScrollFade(el.querySelector('.jump-list')); // fades at the top / bottom when there is more to scroll
+  requestAnimationFrame(() => el.classList.add('open'));
+  el.querySelector('.jump-item.on')?.scrollIntoView({ block: 'center' });
+}
+function closeJumpGrid() {
+  const el = document.querySelector('.jump-grid');
+  if (!el) return false;
+  el.classList.remove('open');
+  setTimeout(() => el.remove(), 200);
+  return true;
+}
+function jumpToGroup(i) {
+  flushDeferred();
+  const sec = view.querySelector(`.group[data-group="${i}"]`);
+  if (!sec) return;
+  view.scrollTo({ top: view.scrollTop + sec.getBoundingClientRect().top - view.getBoundingClientRect().top, behavior: 'instant' });
+}
+view.addEventListener('click', (e) => {
+  const h = e.target.closest('.group-label h3');
+  if (h && jumpGroups) { e.stopPropagation(); openJumpGrid(+h.closest('.group').dataset.group); }
+}, true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && closeJumpGrid()) e.stopImmediatePropagation(); }, true);
+
+/* artist photos (artists view): looked up on Deezer as the cards come into view, checked
+   against the artist's albums (no homonym), kept by the main process (artistinfo.js) */
+const artistPhotos = new Map(); // name -> url | null
+let photoObserver = null;
+function observeArtistPhotos() {
+  if (!store.get('artistPhotos', true) || !api.artistPhoto || route.view !== 'artists' || query) return;
+  photoObserver ||= new IntersectionObserver((list) => {
+    for (const e of list) {
+      if (!e.isIntersecting) continue;
+      photoObserver.unobserve(e.target);
+      const name = e.target.dataset.artist, ar = artistByName.get(name);
+      if (!ar || artistPhotos.has(name)) continue;
+      artistPhotos.set(name, null);
+      api.artistPhoto(name, ar.albums.map((a) => a.title)).then((r) => {
+        const url = r.ok ? r.data : null;
+        artistPhotos.set(name, url);
+        if (url) for (const c of view.querySelectorAll(`.card.round[data-artist="${CSS.escape(name)}"] .art`)) c.innerHTML = artistPhotoImg(url);
+      });
+    }
+  }, { root: view, rootMargin: '300px' });
+  for (const c of view.querySelectorAll('.card.round[data-artist]:not([data-ph])')) { c.dataset.ph = '1'; if (!artistPhotos.has(c.dataset.artist)) photoObserver.observe(c); }
+}
+const artistPhotoImg = (url) => `<img class="artist-photo" src="${esc(url)}" alt="" draggable="false">`;
+
 /* ================= sorting ================= */
 const SORTS = {
   albums: {
-    artist: { label: 'Artiste', fn: (a, b) => cmp(sortName(a.artist), sortName(b.artist)) || (a.year || 0) - (b.year || 0) || cmp(a.title, b.title) },
-    title: { label: 'Titre', fn: (a, b) => cmp(a.title, b.title) },
-    year: { label: 'Année', fn: (a, b) => (a.year || 0) - (b.year || 0) || cmp(sortName(a.artist), sortName(b.artist)) },
+    artist: { label: 'Artiste', fn: (a, b) => cmp(letterOf(sortName(a.artist)), letterOf(sortName(b.artist))) || cmp(sortName(a.artist), sortName(b.artist)) || (a.year || 0) - (b.year || 0) || cmp(a.title, b.title), last: (a) => letterRank(sortName(a.artist)) },
+    title: { label: 'Titre', fn: (a, b) => cmp(letterOf(a.title), letterOf(b.title)) || cmp(a.title, b.title), last: (a) => letterRank(a.title) },
+    year: { label: 'Année', fn: (a, b) => (a.year || 0) - (b.year || 0) || cmp(sortName(a.artist), sortName(b.artist)), last: (a) => (a.year ? 0 : 1) },
     added: { label: 'Ajout', fn: (a, b) => a.added - b.added },
-    genre: { label: 'Genre', fn: (a, b) => cmp(a.genres[0] || '~', b.genres[0] || '~') || cmp(sortName(a.artist), sortName(b.artist)) },
+    genre: { label: 'Genre', fn: (a, b) => cmp(a._g || '', b._g || '') || cmp(sortName(a.artist), sortName(b.artist)), last: (a) => genreLast(a._g) },
+    plays: { label: 'Écoutes', fn: (a, b) => albumPlayCount(a) - albumPlayCount(b) || cmp(sortName(b.artist), sortName(a.artist)) },
+    quality: { label: 'Qualité', fn: (a, b) => qualityRank(a) - qualityRank(b) || cmp(sortName(b.artist), sortName(a.artist)) },
   },
   artists: {
-    name: { label: 'Nom', fn: (a, b) => cmp(sortName(a.name), sortName(b.name)) },
+    name: { label: 'Nom', fn: (a, b) => cmp(letterOf(sortName(a.name)), letterOf(sortName(b.name))) || cmp(sortName(a.name), sortName(b.name)), last: (a) => letterRank(sortName(a.name)) },
     albums: { label: 'Albums', fn: (a, b) => a.albums.length - b.albums.length || a.tracks - b.tracks },
     tracks: { label: 'Titres', fn: (a, b) => a.tracks - b.tracks },
+    plays: { label: 'Écoutes', fn: (a, b) => artistPlayCount(a) - artistPlayCount(b) || cmp(sortName(b.name), sortName(a.name)) },
+    genre: { label: 'Genre', fn: (a, b) => cmp(a._g || '', b._g || '') || cmp(sortName(a.name), sortName(b.name)), last: (a) => genreLast(a._g) },
   },
   genres: {
     count: { label: 'Albums', fn: (a, b) => a.albums.length - b.albums.length },
@@ -316,19 +505,21 @@ const sortState = store.get('sort', {
 // per sort order. The cache is keyed by the list itself, so a rebuilt library invalidates it.
 const sortCache = new WeakMap();
 function sorted(list, kind) {
+  if (kind !== 'tracks' && kind !== 'years') ensureSort(kind);
   const s = sortState[kind];
-  const key = `${kind}|${s.key}|${s.dir}`;
+  const key = `${kind}|${s.key}|${s.dir}|${s.key === 'plays' ? playCounts.version : ''}`;
   let byKey = sortCache.get(list);
   if (!byKey) sortCache.set(list, (byKey = new Map()));
   if (byKey.has(key)) return byKey.get(key);
-  const fn = SORTS[kind][s.key].fn;
-  const out = [...list].sort((a, b) => s.dir * fn(a, b));
+  const { fn, last } = SORTS[kind][s.key];
+  const out = [...list].sort((a, b) => (last ? last(a) - last(b) : 0) || s.dir * fn(a, b));
   byKey.set(key, out);
   return out;
 }
 function sorter(kind) {
+  if (SORTS[kind] && kind !== 'tracks' && kind !== 'years') ensureSort(kind);
   const s = sortState[kind];
-  const keys = Object.entries(SORTS[kind]);
+  const keys = kind === 'tracks' || kind === 'years' ? Object.entries(SORTS[kind]) : sortKeys(kind);
   return `<div class="sorter">${keys.length > 1 ? keys.map(([k, v]) => `<button data-sort="${kind}:${k}" class="${s.key === k ? 'active' : ''}">${L(v.label)}</button>`).join('') : ''}
     <button class="dir ${s.dir < 0 ? 'desc' : ''}" data-sortdir="${kind}" title="${L("Inverser l'ordre")}">${ICON.arrow}</button></div>`;
 }
@@ -390,6 +581,7 @@ function render(scroll = 0, animate = scroll === 0) {
   closePlMenu();
   sel.ids.clear();
   sel.anchor = null;
+  if (NAV_VIEWS.some(([v]) => v === route.view) && !navShown(route.view)) route = { view: NAV_VIEWS.find(([v]) => navShown(v))[0] };
   if (['albums', 'artists', 'genres', 'years', 'tracks', 'playlists', 'settings'].includes(route.view)) store.set('route', route);
   // a playlist page keeps the "Playlists" entry lit (it is that section's own page)
   const section = route.view === 'playlist' ? 'playlists' : route.view;
@@ -399,6 +591,8 @@ function render(scroll = 0, animate = scroll === 0) {
   onViewScroll = null;
   viewTracks = [];
   let html;
+  jumpGroups = null;
+  closeJumpGrid();
   deferred.length = 0;
   deferred.full = false;
   const token = ++renderToken;
@@ -415,6 +609,7 @@ function render(scroll = 0, animate = scroll === 0) {
   if (scroll > 0 || deferred.full) flushDeferred();
   else pumpDeferred(token);
   view.scrollTop = scroll;
+  observeArtistPhotos();
   afterRender?.();
   afterRender = null;
   kIdx = -1;
@@ -524,6 +719,7 @@ function insertSlice(html) {
   const marker = view.querySelector('template.more');
   if (!marker) { deferred.length = 0; return; }
   marker.insertAdjacentHTML('beforebegin', html);
+  observeArtistPhotos();
 }
 // once everything is inserted the marker goes away, so ":last-child" rules (bottom spacing) apply
 const removeMarker = () => view.querySelector('template.more')?.remove();
@@ -608,31 +804,9 @@ function albumCard(a, { showArtist = true, showYear = true } = {}) {
     <div class="card-sub">${sub}</div></div>`;
 }
 
-function groupKey(a, key) {
-  const letter = (s) => (norm(s).charAt(0).toUpperCase() || '#').replace(/[^A-Z]/, '#');
-  if (key === 'artist') return letter(sortName(a.artist));
-  if (key === 'title') return letter(a.title);
-  if (key === 'year') return a.year ? String(a.year) : L('Sans date');
-  if (key === 'genre') return a.genres[0] || L('Sans genre');
-  return null;
-}
 function groupedGrid(list, key, opts) {
-  const groups = [];
-  for (const a of list) {
-    const g = groupKey(a, key);
-    if (!groups.length || groups[groups.length - 1].k !== g) groups.push({ k: g, items: [] });
-    groups[groups.length - 1].items.push(a);
-  }
-  if (groups.length === 1 && groups[0].k == null) return `<div class="grid">${chunked(list, (a) => albumCard(a, opts))}</div>`;
-  const groupHtml = (g) => `<section class="group"><div class="group-label"><h3>${esc(g.k)}</h3><span>${plural(g.items.length, 'album', 'albums')}</span></div>
-    <div class="grid">${g.items.map((a) => albumCard(a, opts)).join('')}</div></section>`;
-  // whole groups per slice: the first slice holds at least ~72 albums
-  let firstGroups = 0, count = 0;
-  const need = Math.max(72, Math.ceil(screenCapacity() * 1.5));
-  while (firstGroups < groups.length && count < need) count += groups[firstGroups++].items.length;
-  return groups.slice(0, firstGroups).map(groupHtml).join('') + chunked(groups.slice(firstGroups), groupHtml, 0, 1);
+  return groupedList(list, 'albums', (a) => albumCard(a, opts), 'album', 'albums');
 }
-
 function albumsView() {
   const list = sorted(albums, 'albums');
   return `<div class="page">
@@ -641,15 +815,16 @@ function albumsView() {
 }
 
 function artistCard(ar) {
+  const photo = store.get('artistPhotos', true) && artistPhotos.get(ar.name);
   return `<div class="card round" data-artist="${esc(ar.name)}">
-    <div class="art">${art(ar.cover, ar.name)}</div>
+    <div class="art">${photo ? artistPhotoImg(photo) : art(ar.cover, ar.name)}</div>
     <div class="card-title">${esc(ar.name)}</div>
     <div class="card-sub">${plural(ar.albums.length, 'album', 'albums')}<span class="dot">·</span>${plural(ar.tracks, 'titre', 'titres')}</div></div>`;
 }
 function artistsView() {
   return `<div class="page">
     <div class="page-head"><h1 class="page-title">${L('Artistes')}<span class="count">${nf.format(artists.length)}</span></h1>${sorter('artists')}</div>
-    <div class="grid">${chunked(sorted(artists, 'artists'), artistCard)}</div></div>`;
+    ${groupedList(sorted(artists, 'artists'), 'artists', artistCard, 'artiste', 'artistes')}</div>`;
 }
 
 function genreTile(g) {
@@ -808,46 +983,321 @@ function artistView(name) {
   viewTracks = all.map((t) => t.id);
   const ys = ar.albums.map((a) => a.year).filter(Boolean);
   const span = ys.length ? (Math.min(...ys) === Math.max(...ys) ? `${ys[0]}` : `${Math.min(...ys)} – ${Math.max(...ys)}`) : null;
-  afterRender = () => loadArtistInfo(name);
-  return `<div class="hero round">
+  const known = artistCtx?.name === name ? artistCtx : null; // coming back to the page: no flash of the local version
+  artistCtx = known || { name, ar, data: undefined, lf: undefined, plays: undefined };
+  artistCtx.ar = ar;
+  afterRender = () => loadArtist(name);
+  return `<div class="hero round" id="artist-hero">
       <div class="hero-bg" style="${ar.cover ? `background-image:url('${thumb(ar.cover)}')` : ''}"></div>
       <div class="art">${art(ar.cover, ar.name)}</div>
       <div class="hero-text">
         <div class="eyebrow">${L('Artiste')}</div>
         <h1>${esc(ar.name)}</h1>
-        <div class="facts"><span>${plural(ar.albums.length, 'album', 'albums')}</span><span>${plural(ar.tracks, 'titre', 'titres')}</span><span>${fmtLong(ar.duration)}</span>${span ? `<span>${span}</span>` : ''}</div>
+        <div class="facts"><span class="ar-origin" hidden></span><span>${plural(ar.albums.length, 'album', 'albums')}</span><span>${plural(ar.tracks, 'titre', 'titres')}</span><span>${fmtLong(ar.duration)}</span>${span ? `<span>${span}</span>` : ''}</div>
         <div class="chips" id="artist-chips">${ar.genres.slice(0, 8).map((g) => `<span class="chip" data-genre="${esc(g)}">${esc(g)}</span>`).join('')}</div>
       </div></div>
     <div class="actions">
       <button class="btn primary" data-act="play-view">${ICON.play} ${L('Tout lire')}</button>
       <button class="btn" data-act="shuffle-view">${ICON.shuffle} ${L('Aléatoire')}</button>
+      <button class="btn" data-act="artist-radio" title="${L("Cet artiste et les artistes similaires de votre bibliothèque, en aléatoire")}">${ICON.radio} ${L('Radio')}</button>
     </div>
-    <div class="section"><h2>${L('Discographie')}</h2><div class="grid">${ar.albums.map((a) => albumCard(a, { showArtist: false })).join('')}</div></div>
-    <div class="section" id="artist-about"></div>`;
+    <div class="section" id="artist-disco">${artistDiscoHTML(artistCtx)}</div>
+    <div class="section" id="artist-about"></div>
+    <div class="section" id="artist-members"></div>
+    <div class="section" id="artist-plays"></div>
+    <div class="section" id="artist-similar"></div>`;
 }
-async function loadArtistInfo(name) {
-  const res = await api.lastfm.artistInfo(name);
-  const info = res.ok && res.data;
-  const box = $('#artist-about');
-  if (!info || !box || route.param !== name) return;
-  const similar = info.similar.map((s) => artistByName.has(s)
-    ? `<span class="chip hi" data-artist="${esc(s)}">${esc(s)}</span>`
-    : `<span class="chip" style="cursor:default">${esc(s)}</span>`).join('');
-  box.innerHTML = `<h2>${L('À propos')}</h2>
-    ${info.bio ? `<p class="bio">${esc(info.bio)}</p>` : ''}
-    <div class="stats-line">
-      <div class="stat"><b>${nf.format(info.listeners)}</b><span>${L('Auditeurs')}</span></div>
-      <div class="stat"><b>${nf.format(info.playcount)}</b><span>${L('Écoutes')}</span></div>
-      ${info.userPlaycount != null ? `<div class="stat"><b>${nf.format(info.userPlaycount)}</b><span>${L('Vos scrobbles')}</span></div>` : ''}
-    </div>
-    ${similar ? `<h2 style="margin-top:30px">${L('Artistes similaires')}</h2><div class="chips">${similar}</div>` : ''}
-    <p class="bio-src">${L('Source : ')}<a href="${esc(info.url)}" target="_blank">Last.fm</a></p>`;
+
+/* ---- enriched artist page ----
+   Shown at once from the library, then each part fills in as its data arrives: the listening log
+   (local), Last.fm (bio, audience) and the online artist data (main process, artistinfo.js:
+   MusicBrainz + Deezer, cached 30 days): photo, origin, complete discography, members, similar
+   artists. Without a connection the page stays as the library shows it. */
+let artistCtx = null; // { name, ar, data, lf, plays } of the artist page on screen
+let artistTab = store.get('artistTab', 'all');
+let artistOwnedOnly = store.get('artistOwnedOnly', false);
+// comparable album title (same rules as artistinfo.js): brackets ("(Deluxe)"), accents, punctuation
+function titleKey(s) {
+  const base = norm(s).replace(/&/g, 'and');
+  const clean = (x) => x.replace(/[^a-z0-9]+/g, ' ').trim().replace(/^the /, '');
+  return clean(base.replace(/\s*[([{].*?[)\]}]\s*/g, ' ')) || clean(base);
+}
+const sameName = (a, b) => titleKey(a) === titleKey(b);
+const isHere = (name) => route.view === 'artist' && route.param === name;
+
+function loadArtist(name) {
+  const ctx = artistCtx;
+  if (!ctx || ctx.name !== name) return;
+  paintArtist(ctx); // what is already known (coming back to the page)
+  if (ctx.plays === undefined) api.plays?.get().then((p) => { ctx.plays = p || []; if (isHere(name)) paintArtist(ctx); });
+  if (ctx.lf === undefined) api.lastfm.artistInfo(name).then((r) => { ctx.lf = (r.ok && r.data) || null; if (isHere(name)) paintArtist(ctx); });
+  if (ctx.data === undefined && api.artistInfo) {
+    ctx.data = null;
+    $('#artist-disco')?.classList.add('ar-loading');
+    api.artistInfo(name, ctx.ar.albums.map((a) => a.title)).then((r) => {
+      ctx.data = (r.ok && r.data) || null;
+      if (isHere(name)) paintArtist(ctx);
+    });
+  }
+}
+function paintArtist(ctx) {
+  const set = (id, html) => { const el = $(id); if (el) el.innerHTML = html; };
+  paintArtistHero(ctx);
+  set('#artist-disco', artistDiscoHTML(ctx));
+  $('#artist-disco')?.classList.remove('ar-loading');
+  set('#artist-about', artistAboutHTML(ctx));
+  set('#artist-members', artistMembersHTML(ctx));
+  set('#artist-plays', artistPlaysHTML(ctx));
+  set('#artist-similar', artistSimilarHTML(ctx));
+}
+
+/* hero: the artist's photo, origin and years */
+function paintArtistHero(ctx) {
+  const d = ctx.data;
+  const hero = $('#artist-hero');
+  if (!hero) return;
+  if (d?.photo && !hero.classList.contains('has-photo')) {
+    hero.classList.add('has-photo');
+    hero.querySelector('.hero-bg').style.backgroundImage = `url('${d.photo}')`;
+    hero.querySelector('.art').innerHTML = `<img src="${esc(d.photo)}" alt="" draggable="false">`;
+  }
+  const origin = hero.querySelector('.ar-origin');
+  const parts = [artistPlace(d), artistYears(d)].filter(Boolean);
+  if (origin && parts.length) { origin.outerHTML = parts.map((p) => `<span>${esc(p)}</span>`).join(''); }
+  // Last.fm tags the library does not have yet, after the genres
   const chips = $('#artist-chips');
-  if (chips && info.tags.length) {
+  if (chips && ctx.lf?.tags?.length && !chips.dataset.lf) {
+    chips.dataset.lf = '1';
     const have = new Set([...chips.querySelectorAll('.chip')].map((c) => norm(c.textContent)));
-    chips.insertAdjacentHTML('beforeend', info.tags.filter((t) => !have.has(norm(t))).slice(0, 5)
+    chips.insertAdjacentHTML('beforeend', ctx.lf.tags.filter((t) => !have.has(norm(t))).slice(0, 5)
       .map((t) => genreByName.has(norm(t)) ? `<span class="chip" data-genre="${esc(t)}">${esc(t)}</span>` : `<span class="chip" style="cursor:default;opacity:.6">${esc(t)}</span>`).join(''));
   }
+}
+function countryName(code) {
+  try { return new Intl.DisplayNames([locale()], { type: 'region' }).of(code); } catch { return null; }
+}
+function artistPlace(d) {
+  if (!d) return null;
+  const country = (d.country && countryName(d.country)) || d.area;
+  const city = d.beginArea && d.beginArea !== d.area ? d.beginArea : null;
+  return [city, country].filter(Boolean).join(', ') || null;
+}
+function artistYears(d) {
+  if (!d?.begin || d.type === 'Person') return null; // a person's "begin" is their birth
+  return d.end ? `${d.begin} – ${d.end}` : L('Depuis {year}', { year: d.begin });
+}
+
+/* complete discography: the library's albums matched to the releases MusicBrainz knows */
+const DISCO_TABS = [['all', 'Tout'], ['studio', 'Studio'], ['live', 'Live'], ['compilation', 'Compilations'], ['ep', 'EP']];
+const KIND_NAME = { live: 'Live', compilation: 'Compilation', ep: 'EP', other: null, studio: null };
+function artistDiscoItems(ctx) {
+  const rel = ctx.data?.releases || [];
+  if (!rel.length) return null;
+  const owned = ctx.ar.albums, used = new Set();
+  const items = rel.map((r) => {
+    const k = titleKey(r.title);
+    const a = owned.find((x) => !used.has(x) && titleKey(x.title) === k);
+    if (a) used.add(a);
+    return { ...r, album: a || null };
+  });
+  // albums of the library MusicBrainz does not list are always shown (under "all")
+  for (const a of owned) if (!used.has(a)) items.push({ id: null, title: a.title, year: a.year, kind: 'other', album: a });
+  return items.sort((x, y) => (x.year || 9999) - (y.year || 9999) || x.title.localeCompare(y.title));
+}
+function artistDiscoHTML(ctx) {
+  const items = artistDiscoItems(ctx);
+  // nothing online (yet): the library's albums, as before
+  if (!items) return `<h2>${L('Discographie')}</h2><div class="grid">${ctx.ar.albums.map((a) => albumCard(a, { showArtist: false })).join('')}</div>`;
+  const tabs = DISCO_TABS.filter(([k]) => k === 'all' || items.some((i) => i.kind === k));
+  if (!tabs.some(([k]) => k === artistTab)) artistTab = 'all';
+  const inTab = items.filter((i) => artistTab === 'all' || i.kind === artistTab);
+  const shown = artistOwnedOnly ? inTab.filter((i) => i.album) : inTab;
+  const have = inTab.filter((i) => i.album).length;
+  const meter = artistOwnedOnly
+    ? `<div class="ar-meter"><b>${nf.format(have)}</b><span>${L('dans votre bibliothèque')}</span></div>`
+    : `<div class="ar-meter"><b>${nf.format(have)}/${nf.format(inTab.length)}</b><div><span>${L('dans votre bibliothèque')}</span><div class="bar"><i style="width:${inTab.length ? (have / inTab.length) * 100 : 0}%"></i></div></div></div>`;
+  return `<div class="ar-head"><h2>${L('Discographie')}</h2>${meter}</div>
+    <div class="ar-filters">
+      <div class="sorter">${tabs.map(([k, label]) => `<button data-act="artist-tab" data-tab="${k}" class="${k === artistTab ? 'active' : ''}">${L(label)}</button>`).join('')}</div>
+      <label class="toggle"><input type="checkbox" id="artist-owned" ${artistOwnedOnly ? 'checked' : ''}> ${L('Possédés uniquement')}</label>
+    </div>
+    ${shown.length ? `<div class="grid">${shown.map((i) => artistReleaseCard(i, ctx.data)).join('')}</div>`
+      : `<p class="ar-empty">${L('Aucune sortie de ce type dans votre bibliothèque.')}</p>`}`;
+}
+function artistReleaseCard(i, d) {
+  const kind = KIND_NAME[i.kind] ? `<span class="dot">·</span>${L(KIND_NAME[i.kind])}` : '';
+  const a = i.album;
+  if (a) {
+    return `<div class="card" data-album="${a.id}">
+      <div class="art">${art(a.cover, a.title)}${qualityBadge(a)}<button class="play-fab" data-play-album="${a.id}" title="${L('Lire')}">${ICON.play}</button></div>
+      <div class="card-title" title="${esc(a.title)}">${esc(a.title)}</div>
+      <div class="card-sub">${a.year || i.year ? `<a data-year="${a.year || i.year}">${a.year || i.year}</a>` : ''}${kind}</div></div>`;
+  }
+  // not in the library: its MusicBrainz page (where to find it), cover from Deezer or the Cover Art Archive
+  const cover = d?.covers?.[titleKey(i.title)] || `https://coverartarchive.org/release-group/${i.id}/front-250`;
+  return `<a class="card ar-missing" href="https://musicbrainz.org/release-group/${i.id}" target="_blank" title="${L('Pas dans votre bibliothèque · voir sur MusicBrainz')}">
+    <div class="art"><div class="placeholder"><img data-brand="sigle" src="${brandSrc('sigle')}" alt="" draggable="false"></div><img class="ar-cover" loading="lazy" src="${esc(cover)}" alt="" draggable="false"><span class="ar-miss">${L('Manquant')}</span></div>
+    <div class="card-title" title="${esc(i.title)}">${esc(i.title)}</div>
+    <div class="card-sub">${i.year}${kind}</div></a>`;
+}
+
+/* about: Last.fm bio and audience, links; quick facts on the right */
+function artistAboutHTML(ctx) {
+  const lf = ctx.lf, d = ctx.data;
+  const left = [];
+  if (lf?.bio) left.push(`<p class="bio">${esc(lf.bio)}</p>`);
+  if (lf) left.push(`<div class="stats-line">
+      <div class="stat"><b>${nf.format(lf.listeners)}</b><span>${L('Auditeurs')}</span></div>
+      <div class="stat"><b>${nf.format(lf.playcount)}</b><span>${L('Écoutes')}</span></div>
+      ${lf.userPlaycount != null ? `<div class="stat"><b>${nf.format(lf.userPlaycount)}</b><span>${L('Vos scrobbles')}</span></div>` : ''}</div>`);
+  const ln = d?.links || {};
+  const wiki = ln.wikipedia || (ln.wikidata ? `https://www.wikidata.org/wiki/Special:GoToLinkedPage/${getLang() === 'fr' ? 'frwiki' : 'enwiki'}/${ln.wikidata}` : null);
+  const links = [[ln.official, L('Site officiel')], [wiki, 'Wikipédia'], [ln.bandcamp, 'Bandcamp'], [ln.discogs, 'Discogs'], [ln.musicbrainz, 'MusicBrainz'], [lf?.url, 'Last.fm']]
+    .filter(([u]) => u).map(([u, label]) => `<a class="chip" href="${esc(u)}" target="_blank">${ICON.ext} ${esc(label)}</a>`).join('');
+  if (links) left.push(`<div class="chips ar-links">${links}</div>`);
+  const facts = artistFacts(ctx);
+  if (!left.length && !facts.length) return '';
+  return `<div class="ar-cols${facts.length ? '' : ' single'}">
+    ${left.length ? `<div><h2>${L('À propos')}</h2>${left.join('')}</div>` : ''}
+    ${facts.length ? `<div><h2>${L('En bref')}</h2><div class="ar-facts">${facts.map(([k, v]) => `<div><span>${L(k)}</span><b>${v}</b></div>`).join('')}</div></div>` : ''}
+  </div>`;
+}
+function artistFacts(ctx) {
+  const d = ctx.data, out = [];
+  const place = artistPlace(d);
+  if (place) out.push([d.type === 'Person' ? 'Originaire de' : 'Origine', esc(place)]);
+  if (d?.begin && d.type !== 'Person') out.push(['Actif', esc(d.end ? `${d.begin} – ${d.end}` : `${d.begin} – ${L("aujourd'hui")}`)]);
+  // labels, from the library's own tags
+  const labels = new Map();
+  for (const a of ctx.ar.albums) for (const t of a.tracks) if (t.label) labels.set(t.label, (labels.get(t.label) || 0) + 1);
+  if (labels.size) out.push(['Labels', esc([...labels].sort((x, y) => y[1] - x[1]).slice(0, 4).map(([l]) => l).join(', '))]);
+  const mine = artistPlays(ctx);
+  if (mine.length) {
+    const by = new Map();
+    for (const p of mine) by.set(p.al, (by.get(p.al) || 0) + 1);
+    const [top] = [...by].sort((x, y) => y[1] - x[1])[0];
+    const a = ctx.ar.albums.find((x) => sameName(x.title, top));
+    out.push(['Album le plus écouté', a ? `<a data-album="${a.id}">${esc(a.title)}</a>` : esc(top)]);
+  }
+  const last = (d?.releases || []).filter((r) => r.kind === 'studio').at(-1) || (d?.releases || []).at(-1);
+  if (last) out.push(['Dernière sortie', esc(`${last.title} (${last.year})`)]);
+  return out;
+}
+
+/* members, on a timeline (bands only) */
+const ROLES = {
+  'lead vocals': 'Chant', vocals: 'Chant', 'background vocals': 'Chœurs', guitar: 'Guitare', 'electric guitar': 'Guitare',
+  'acoustic guitar': 'Guitare acoustique', 'bass guitar': 'Basse', 'electric bass guitar': 'Basse', bass: 'Basse',
+  'double bass': 'Contrebasse', 'drums (drum set)': 'Batterie', drums: 'Batterie', keyboard: 'Claviers', keyboards: 'Claviers',
+  synthesizer: 'Synthétiseur', piano: 'Piano', turntable: 'Platines', turntables: 'Platines', percussion: 'Percussions',
+  saxophone: 'Saxophone', trumpet: 'Trompette', violin: 'Violon', cello: 'Violoncelle', programming: 'Programmation',
+  bagpipes: 'Cornemuse', 'rhythm guitar': 'Guitare rythmique', 'lead guitar': 'Guitare solo', harmonica: 'Harmonica', flute: 'Flûte',
+};
+function artistMembersHTML(ctx) {
+  const d = ctx.data;
+  const list = d?.members || [];
+  if (!list.length || d.type === 'Person') return '';
+  const now = new Date().getFullYear();
+  const Y1 = d.end || now;
+  const Y0 = Math.min(...[d.begin, ...list.flatMap((m) => m.spans.map((s) => s[0]))].filter(Boolean)) || Y1 - 10;
+  const pct = (y) => (Y1 === Y0 ? 0 : ((Math.min(Math.max(y, Y0), Y1) - Y0) / (Y1 - Y0)) * 100);
+  const end = (s) => (s[1] == null ? Y1 : s[1] === -1 ? (s[0] || Y0) + 1 : s[1]);
+  const current = (m) => m.spans.some((s) => s[1] == null);
+  const rows = [...list].sort((a, b) => current(b) - current(a) || (a.spans[0][0] || 0) - (b.spans[0][0] || 0)).map((m) => {
+    const roles = [...new Set(m.roles.map((r) => L(ROLES[r] || r.charAt(0).toUpperCase() + r.slice(1))))].join(', ');
+    const years = m.spans.map((s) => `${s[0] || '?'}–${s[1] == null ? '' : s[1] === -1 ? '?' : s[1]}`).join(', ');
+    return `<div class="ar-mrow">
+      <div class="ar-mname"><b>${esc(m.name)}</b><span>${esc(roles)}</span></div>
+      <div class="ar-track">${m.spans.map((s) => `<i class="${s[1] == null && !d.end ? 'now' : ''}" style="left:${pct(s[0] || Y0)}%;width:${Math.max(0.6, pct(end(s)) - pct(s[0] || Y0))}%"></i>`).join('')}</div>
+      <div class="ar-years">${years}</div></div>`;
+  }).join('');
+  const step = Y1 - Y0 > 30 ? 10 : 5;
+  const ticks = [Y0];
+  for (let y = Math.ceil((Y0 + 1) / step) * step; y < Y1 - step / 2; y += step) ticks.push(y);
+  ticks.push(Y1);
+  const marks = (d.releases || []).filter((r) => r.kind === 'studio' && r.year >= Y0 && r.year <= Y1)
+    .map((r) => `<i style="left:${pct(r.year)}%" title="${esc(`${r.title} (${r.year})`)}"></i>`).join('');
+  return `<h2>${L('Membres')}</h2>
+    <div class="ar-lineup">${rows}</div>
+    <div class="ar-axis">${marks}${ticks.map((y) => `<span style="left:${pct(y)}%">${y}</span>`).join('')}</div>
+    ${marks ? `<div class="ar-axis-cap">${L('Repères : sorties des albums studio')}</div>` : ''}`;
+}
+
+/* your listening, from the listening log (plays.log) */
+function artistPlays(ctx) {
+  if (!ctx.plays) return [];
+  const k = titleKey(ctx.name);
+  return ctx.plays.filter((p) => titleKey(p.aa || p.ar) === k || titleKey(p.ar) === k);
+}
+function artistPlaysHTML(ctx) {
+  if (ctx.plays === undefined) return '';
+  const mine = artistPlays(ctx);
+  if (!mine.length) return `<h2>${L('Vos écoutes')}</h2><p class="ar-empty">${L("Vos statistiques d'écoute pour cet artiste apparaîtront ici au fil de vos écoutes.")}</p>`;
+  const secs = mine.reduce((s, p) => s + (p.d || 0), 0);
+  // rank among all the artists listened to
+  const per = new Map();
+  for (const p of ctx.plays) { const a = titleKey(p.aa || p.ar); per.set(a, (per.get(a) || 0) + 1); }
+  const rank = [...per.values()].filter((n) => n > mine.length).length + 1;
+  // the last 24 months
+  const now = new Date(), months = [];
+  for (let i = 23; i >= 0; i--) months.push(new Date(now.getFullYear(), now.getMonth() - i, 1));
+  const bucket = new Array(24).fill(0);
+  for (const p of mine) {
+    const d = new Date(p.at), i = (d.getFullYear() - months[0].getFullYear()) * 12 + d.getMonth() - months[0].getMonth();
+    if (i >= 0 && i < 24) bucket[i]++;
+  }
+  const mx = Math.max(1, ...bucket);
+  const mfmt = new Intl.DateTimeFormat(locale(), { month: 'short', year: 'numeric' });
+  const dfmt = new Intl.DateTimeFormat(locale(), { day: 'numeric', month: 'long', year: 'numeric' });
+  const top = new Map();
+  for (const p of mine) { const key = `${p.t}\n${p.al}`; top.set(key, (top.get(key) || 0) + 1); }
+  const best = [...top].sort((x, y) => y[1] - x[1]).slice(0, 5);
+  const first = Math.min(...mine.map((p) => p.at)), lastAt = Math.max(...mine.map((p) => p.at));
+  return `<h2>${L('Vos écoutes')}</h2>
+    <div class="ar-you">
+      <div>
+        <div class="ar-big">
+          <div><b>${nf.format(mine.length)}</b><span>${L(mine.length > 1 ? 'Écoutes' : 'Écoute')}</span></div>
+          <div><b>${fmtLong(secs)}</b><span>${L("Temps d'écoute")}</span></div>
+          <div><b>#${rank}</b><span>${L('Dans vos artistes')}</span></div>
+        </div>
+        <div class="ar-chart">${bucket.map((v, i) => `<i style="height:${Math.max(3, (v / mx) * 100)}%" class="${i === 23 ? 'now' : ''}" title="${esc(mfmt.format(months[i]))} · ${plural(v, 'écoute', 'écoutes')}"></i>`).join('')}</div>
+        <div class="ar-chart-cap"><span>${esc(mfmt.format(months[0]))}</span><span>${L('Écoutes par mois')}</span><span>${esc(mfmt.format(months[23]))}</span></div>
+        <p class="ar-when">${L('Première écoute le {first} · dernière le {last}', { first: dfmt.format(first), last: dfmt.format(lastAt) })}</p>
+      </div>
+      <div><div class="ar-sub">${L('Vos titres les plus écoutés')}</div>${best.map(([key, n], i) => {
+        const [t, al] = key.split('\n');
+        return `<div class="ar-top"><span class="n">${i + 1}</span><div><b>${esc(t)}</b><span>${esc(al)}</span></div><div class="ar-topbar"><i style="width:${(n / best[0][1]) * 100}%"></i></div><span class="c">${nf.format(n)}</span></div>`;
+      }).join('')}</div>
+    </div>`;
+}
+
+/* similar artists: those of the library first-class (their page), the others on Last.fm */
+function artistSimilar(ctx) {
+  const fromDeezer = ctx.data?.similar || [];
+  const list = fromDeezer.length ? fromDeezer : (ctx.lf?.similar || []).map((n) => ({ name: n, picture: null }));
+  const byKey = new Map([...artistByName.keys()].map((n) => [titleKey(n), n]));
+  return list.slice(0, 12).map((s) => ({ ...s, here: byKey.get(titleKey(s.name)) || null }));
+}
+function artistSimilarHTML(ctx) {
+  const list = artistSimilar(ctx).slice(0, 8);
+  if (!list.length) return '';
+  const ph = `<div class="placeholder"><img data-brand="sigle" src="${brandSrc('sigle')}" alt="" draggable="false"></div>`;
+  return `<h2>${L('Artistes similaires')}</h2><div class="ar-sims">${list.map((s) => {
+    const pic = `<div class="ph">${ph}${s.picture ? `<img src="${esc(s.picture)}" alt="" draggable="false">` : ''}</div>`;
+    return s.here
+      ? `<a class="ar-sim have" data-artist="${esc(s.here)}">${pic}<b>${esc(s.name)}</b><span>${L('Dans votre bibliothèque')}</span></a>`
+      : `<a class="ar-sim" href="https://www.last.fm/music/${encodeURIComponent(s.name)}" target="_blank">${pic}<b>${esc(s.name)}</b><span>${L('Découvrir')}</span></a>`;
+  }).join('')}</div>`;
+}
+
+/* radio: this artist and the similar artists of the library, shuffled */
+function artistRadio() {
+  const ctx = artistCtx;
+  if (!ctx) return;
+  const names = [ctx.ar.name, ...artistSimilar(ctx).map((s) => s.here).filter(Boolean)];
+  const ids = names.flatMap((n) => artistByName.get(n)?.albums.flatMap((a) => a.tracks.map((t) => t.id)) || []);
+  if (ids.length) playList(ids, 0, { shuffle: true });
 }
 
 /* ---- genre detail ---- */
@@ -1274,6 +1724,67 @@ function setAccentLive(hex) {
   $('#accent-panel .swatch.custom').style.setProperty('--sw', hex);
 }
 
+/* ---- interface choices (settings "Interface") ----
+   Entries of the left menu and sort options can be hidden; at least one of each stays.
+   Settings is never hidden (always a way back). The view or sort on screen, when hidden,
+   gives way to the first one still shown. */
+const NAV_VIEWS = [['albums', 'Albums'], ['artists', 'Artistes'], ['genres', 'Genres'], ['years', 'Années'], ['tracks', 'Morceaux'], ['playlists', 'Playlists']];
+const SORT_KINDS = [['albums', 'Tri des albums'], ['artists', 'Tri des artistes'], ['genres', 'Tri des genres']];
+const ui = { nav: store.get('uiHiddenNav', []), sorts: store.get('uiHiddenSorts', {}), scale: store.get('uiScale', 'normal') };
+// interface size: small screens / normal / large ones (a TV): the zoom of the whole window
+const UI_SCALES = [['small', 'Petite', 0.85], ['normal', 'Normale', 1], ['large', 'Grande', 1.25]];
+const applyScale = () => api.setZoom?.((UI_SCALES.find(([k]) => k === ui.scale) || UI_SCALES[1])[2]);
+const navShown = (v) => !ui.nav.includes(v);
+const sortKeys = (kind) => Object.entries(SORTS[kind]).filter(([k]) => !(ui.sorts[kind] || []).includes(k));
+// the sort of a view, moved to the first one shown when it was hidden
+function ensureSort(kind) {
+  const s = sortState[kind], keys = sortKeys(kind);
+  if (!keys.length || keys.some(([k]) => k === s.key)) return;
+  s.key = keys[0][0];
+  s.dir = ['added', 'count', 'albums', 'tracks', 'duration', 'plays', 'quality'].includes(s.key) ? -1 : 1;
+  store.set('sort', sortState);
+}
+function applyNav() {
+  document.querySelectorAll('#nav a[data-view]').forEach((a) => { a.hidden = !navShown(a.dataset.view); });
+}
+function interfacePanel() {
+  const chip = (attr, on, label) => `<button class="chip ${on ? 'hi' : ''}" ${attr} aria-pressed="${on}">${esc(L(label))}</button>`;
+  return `<div class="panel" id="ui-panel">
+      <h2>${L('Interface')}</h2>
+      <p>${L('Choisissez ce qui est affiché. Les éléments masqués restent disponibles ici ; au moins un de chaque reste visible.')}</p>
+      <div class="ui-label">${L('Taille')}</div>
+      <div class="sorter ui-scale">${UI_SCALES.map(([k, label]) => `<button data-ui-scale="${k}" class="${ui.scale === k ? 'active' : ''}">${L(label)}</button>`).join('')}</div>
+      <div class="ui-label">${L('Menu')}</div>
+      <div class="chips">${NAV_VIEWS.map(([v, label]) => chip(`data-ui-nav="${v}"`, navShown(v), label)).join('')}</div>
+      ${SORT_KINDS.map(([kind, title]) => `<div class="ui-label">${L(title)}</div>
+      <div class="chips">${Object.entries(SORTS[kind]).map(([k, v]) => chip(`data-ui-sort="${kind}:${k}"`, !(ui.sorts[kind] || []).includes(k), v.label)).join('')}</div>`).join('')}
+    </div>`;
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-ui-nav],[data-ui-sort],[data-ui-scale]');
+  if (!b) return;
+  if (b.dataset.uiScale) {
+    ui.scale = b.dataset.uiScale;
+    store.set('uiScale', ui.scale);
+    applyScale();
+  } else if (b.dataset.uiNav) {
+    const v = b.dataset.uiNav, hide = navShown(v);
+    if (hide && NAV_VIEWS.filter(([x]) => navShown(x)).length <= 1) { toast(L('Au moins une entrée du menu doit rester visible.')); return; }
+    ui.nav = hide ? [...ui.nav, v] : ui.nav.filter((x) => x !== v);
+    store.set('uiHiddenNav', ui.nav);
+    applyNav();
+  } else {
+    const [kind, key] = b.dataset.uiSort.split(':');
+    const list = ui.sorts[kind] || [];
+    const hide = !list.includes(key);
+    if (hide && sortKeys(kind).length <= 1) { toast(L('Au moins une option de tri doit rester visible.')); return; }
+    ui.sorts = { ...ui.sorts, [kind]: hide ? [...list, key] : list.filter((x) => x !== key) };
+    store.set('uiHiddenSorts', ui.sorts);
+    ensureSort(kind);
+  }
+  $('#ui-panel').outerHTML = interfacePanel();
+});
+
 /* ---- interface language ---- */
 function langPanel() {
   return `<div class="panel" id="lang-panel">
@@ -1290,6 +1801,7 @@ function applyLanguage(l) {
   translateStatic(document, setTip);
   setTip($('#play'), L(audio.paused ? 'Lecture (Espace)' : 'Pause (Espace)'));
   setTip($('#win-max'), L(document.body.classList.contains('maximized') ? 'Restaurer' : 'Agrandir'));
+  setTip($('#win-full'), L(document.body.classList.contains('fullscreen') ? 'Quitter le plein écran (F11)' : 'Plein écran (F11)'));
   setTip($('#t-dur'), L(showRemaining ? 'Afficher la durée totale' : 'Afficher le temps restant'));
   $('#lib-stats').title = L('Cliquer pour la statistique suivante');
   buildIndex(); // names shown for unknown artist / album, stats labels
@@ -1305,8 +1817,10 @@ function settingsView() {
   };
   return `<div class="page settings">
     <div class="page-head"><h1 class="page-title">${L('Réglages')}</h1></div>
+    <div class="settings-grid">
     ${accentPanel()}
     ${langPanel()}
+    ${interfacePanel()}
     <div class="panel">
       <h2>${L('Bibliothèque')}</h2>
       <p>${L('Dossiers analysés. Les nouveaux fichiers et les tags modifiés sont détectés à chaque analyse.')}</p>
@@ -1315,11 +1829,75 @@ function settingsView() {
         <button class="btn small" data-act="add-folder">${ICON.folderPlus} ${L('Ajouter un dossier')}</button>
         <button class="btn small" data-act="rescan">${ICON.refresh} ${L('Réanalyser')}</button>
       </div>
+      <label class="toggle" style="margin-top:16px"><input type="checkbox" id="artist-photos" ${store.get('artistPhotos', true) ? 'checked' : ''}> ${L('Photos des artistes (Deezer)')}</label>
     </div>
     <div class="panel" id="lf-panel"></div>
+    <div class="panel">
+      <h2>Discord</h2>
+      <p>${L("Affiche le morceau en cours dans votre statut Discord, avec sa pochette, tant que l'application Discord est ouverte sur cet ordinateur. Le statut disparaît à la pause.")}</p>
+      <label class="toggle"><input type="checkbox" id="discord-enabled" ${store.get('discord', true) ? 'checked' : ''}> ${L('Afficher la musique en cours sur Discord')}</label>
+    </div>
+    <div class="panel">
+      <h2>${L('Mises à jour')}</h2>
+      <p>${L('Version installée : {v}. Les nouvelles versions publiées sur GitHub sont proposées au lancement ; rien n’est installé sans votre accord.', { v: '<b id="app-version">…</b>' })}</p>
+      <label class="toggle"><input type="checkbox" id="update-auto" ${store.get('autoUpdate', true) ? 'checked' : ''}> ${L('Vérifier les mises à jour au démarrage')}</label>
+      <div class="row-btns" style="margin-top:16px"><button class="btn small" data-act="update-check">${ICON.refresh} ${L('Vérifier maintenant')}</button></div>
+    </div>
+    </div>
   </div>`;
 }
+/* ---- automatic updates (main process, updater.js) ----
+   A card above the player bar: a newer version -> "update" or "later"; then the download
+   progress; then "restart and install" (or it installs itself at the next quit). */
+let updateManual = false; // checked from the settings: say it when there is nothing new
+function updateCard(html) {
+  let el = $('#update-card');
+  if (!html) { el?.classList.remove('open'); return; }
+  if (!el) { el = document.createElement('div'); el.id = 'update-card'; el.className = 'update-card'; document.body.appendChild(el); }
+  el.innerHTML = html;
+  requestAnimationFrame(() => el.classList.add('open'));
+}
+function onUpdateEvent(ev) {
+  if (ev.type === 'available') {
+    updateCard(`<div class="eyebrow">${L('Mise à jour')}</div>
+      <b>${L('Version {v} disponible', { v: esc(ev.version) })}</b>
+      ${ev.notes ? `<p class="update-notes">${esc(ev.notes)}</p>` : ''}
+      <div class="row-btns"><button class="btn small primary" data-act="update-download">${L('Mettre à jour')}</button><button class="btn small" data-act="update-later">${L('Plus tard')}</button></div>`);
+  } else if (ev.type === 'progress') {
+    updateCard(`<div class="eyebrow">${L('Mise à jour')}</div>
+      <b>${L('Téléchargement… {p} %', { p: ev.percent })}</b>
+      <div class="update-bar"><i style="width:${ev.percent}%"></i></div>
+      <p class="update-notes">${L('Vous pouvez continuer à écouter pendant ce temps.')}</p>`);
+  } else if (ev.type === 'ready') {
+    updateCard(`<div class="eyebrow">${L('Mise à jour')}</div>
+      <b>${ev.version ? L('Version {v} prête', { v: esc(ev.version) }) : L('Mise à jour prête')}</b>
+      <p class="update-notes">${L('Elle s’installera au redémarrage de l’application, ou à sa prochaine fermeture.')}</p>
+      <div class="row-btns"><button class="btn small primary" data-act="update-install">${L('Redémarrer et installer')}</button><button class="btn small" data-act="update-later">${L('Plus tard')}</button></div>`);
+  } else if (ev.type === 'none') {
+    if (updateManual) toast(L('Vous avez la dernière version.'));
+    updateManual = false;
+  } else if (ev.type === 'error') {
+    if (updateManual || $('#update-card.open')) { toast(L('Mise à jour impossible : {e}', { e: ev.message })); updateCard(null); }
+    updateManual = false;
+  }
+}
+function checkUpdates(manual = false) {
+  if (!api.update) return;
+  updateManual = manual;
+  api.update.check().then((r) => { if (manual && !r.ok) { toast(r.error === 'dev' ? L('Les mises à jour ne concernent que la version installée.') : L('Mise à jour impossible : {e}', { e: r.error })); updateManual = false; } });
+}
+api.update?.onEvent(onUpdateEvent);
+
+// Discord status (main process, discord.js): on by default, remembered
+function setDiscord(on) { store.set('discord', on); api.discord?.setEnabled(on); }
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'discord-enabled') setDiscord(e.target.checked);
+  if (e.target.id === 'update-auto') store.set('autoUpdate', e.target.checked);
+  if (e.target.id === 'artist-photos') store.set('artistPhotos', e.target.checked);
+  if (e.target.id === 'artist-owned') { artistOwnedOnly = e.target.checked; store.set('artistOwnedOnly', artistOwnedOnly); if (artistCtx) $('#artist-disco').innerHTML = artistDiscoHTML(artistCtx); }
+});
 async function refreshLastfmPanel() {
+  api.version?.().then((v) => { const el = $('#app-version'); if (el) el.textContent = v; });
   const res = await api.lastfm.status();
   if (res.ok) lfStatus = res.data;
   const el = $('#lf-panel');
@@ -1555,6 +2133,10 @@ onAudio('timeupdate', () => {
   const dur = audio.duration || t.duration;
   if (!sc.done && dur > 30 && sc.played >= Math.min(dur / 2, 240)) {
     sc.done = true;
+    // the listening log (statistics of the artist pages), same rule as a scrobble
+    const play = { id: t.id, t: t.title, ar: t.artist, aa: t.albumArtist || t.artist, al: t.album, d: Math.round(dur) };
+    api.plays?.add(play);
+    countPlay(play);
     if (lfStatus.connected && lfStatus.enabled) {
       api.lastfm.scrobble(lfTrack(t), sc.start).then((r) => { if (r.ok) lfStatus = r.data; paintScrobble(); });
     }
@@ -2025,7 +2607,7 @@ document.addEventListener('click', async (e) => {
   if (d.sort) {
     const [kind, key] = d.sort.split(':');
     const s = sortState[kind];
-    if (s.key === key && kind === 'tracks') s.dir *= -1; else { s.key = key; if (kind !== 'tracks') s.dir = ['added', 'count', 'albums', 'tracks', 'duration'].includes(key) ? -1 : 1; else s.dir = 1; }
+    if (s.key === key && kind === 'tracks') s.dir *= -1; else { s.key = key; if (kind !== 'tracks') s.dir = ['added', 'count', 'albums', 'tracks', 'duration', 'plays', 'quality'].includes(key) ? -1 : 1; else s.dir = 1; }
     store.set('sort', sortState);
     render(kind === 'tracks' ? 0 : view.scrollTop);
     return;
@@ -2072,6 +2654,12 @@ async function action(act, el) {
     case 'fix-album': return fixAlbum(albumById.get(el.dataset.fixAlbum));
     case 'play-view': return playList(viewTracks, 0, { shuffle: false });
     case 'shuffle-view': return playList(viewTracks, 0, { shuffle: true });
+    case 'artist-radio': return artistRadio();
+    case 'update-check': return checkUpdates(true);
+    case 'update-download': api.update.download(); return onUpdateEvent({ type: 'progress', percent: 0 });
+    case 'update-install': return api.update.install();
+    case 'update-later': return updateCard(null);
+    case 'artist-tab': artistTab = el.dataset.tab; store.set('artistTab', artistTab); if (artistCtx) $('#artist-disco').innerHTML = artistDiscoHTML(artistCtx); return;
     case 'reveal': return api.reveal(el.dataset.path);
     case 'pl-new': return openPlMenu(el, { create: true });
     case 'pl-export': {
@@ -2164,12 +2752,17 @@ async function action(act, el) {
 
 // custom window controls (the browser preview has no window to drive: hide them there)
 if (api.win) {
+  $('#win-full').addEventListener('click', () => api.win.toggleFullscreen());
+  // F11, like in a browser (works even while typing in a field)
+  document.addEventListener('keydown', (e) => { if (e.key === 'F11') { e.preventDefault(); api.win.toggleFullscreen(); } });
   $('#win-min').addEventListener('click', () => api.win.minimize());
   $('#win-max').addEventListener('click', () => api.win.toggleMaximize());
   $('#win-close').addEventListener('click', () => api.win.close());
-  api.win.onState(({ maximized }) => {
+  api.win.onState(({ maximized, fullscreen }) => {
     document.body.classList.toggle('maximized', maximized);
+    document.body.classList.toggle('fullscreen', !!fullscreen);
     setTip($('#win-max'), L(maximized ? 'Restaurer' : 'Agrandir'));
+    setTip($('#win-full'), L(fullscreen ? 'Quitter le plein écran (F11)' : 'Plein écran (F11)'));
   });
 } else $('#win-ctrls').hidden = true;
 
@@ -2397,6 +2990,11 @@ const bootStart = performance.now();
   buildIndex();
   initMini();
   initVisualizer();
+  applyNav();
+  applyScale();
+  api.discord?.setEnabled(store.get('discord', true));
+  api.plays?.get().then((list) => { (list || []).forEach(countPlay); if (['albums', 'artists'].includes(route.view) && sortState[route.view]?.key === 'plays') render(view.scrollTop, false); });
+  if (store.get('autoUpdate', true)) setTimeout(() => checkUpdates(false), 5000); // a little after the start, not to slow it down
   // restore last queue (paused)
   const s = store.get('session', null);
   if (s && s.queue?.length && s.queue.every((id) => byId.has(id))) {

@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 contextBridge.exposeInMainWorld('kmp', {
   getLibrary: () => ipcRenderer.invoke('library:get'),
@@ -11,12 +11,26 @@ contextBridge.exposeInMainWorld('kmp', {
   win: {
     minimize: () => ipcRenderer.invoke('win:minimize'),
     toggleMaximize: () => ipcRenderer.invoke('win:toggleMaximize'),
+    toggleFullscreen: () => ipcRenderer.invoke('win:toggleFullscreen'),
     close: () => ipcRenderer.invoke('win:close'),
     dragStart: () => ipcRenderer.send('win:dragStart'),
     dragEnd: () => ipcRenderer.send('win:dragEnd'),
     onState: (cb) => ipcRenderer.on('win:state', (_e, s) => cb(s)),
   },
   setLang: (l) => ipcRenderer.send('app:lang', l),
+  discord: { setEnabled: (on) => ipcRenderer.invoke('discord:setEnabled', on) },
+  artistInfo: (name, titles) => ipcRenderer.invoke('artist:info', name, titles),
+  artistPhoto: (name, titles) => ipcRenderer.invoke('artist:photo', name, titles),
+  version: () => ipcRenderer.invoke('app:version'),
+  // interface size: the window's own zoom (everything scales together and stays sharp)
+  setZoom: (f) => webFrame.setZoomFactor(Math.min(2, Math.max(0.5, +f || 1))),
+  update: {
+    check: () => ipcRenderer.invoke('update:check'),
+    download: () => ipcRenderer.invoke('update:download'),
+    install: () => ipcRenderer.invoke('update:install'),
+    onEvent: (cb) => ipcRenderer.on('update:event', (_e, ev) => cb(ev)),
+  },
+  plays: { add: (p) => ipcRenderer.send('plays:add', p), get: () => ipcRenderer.invoke('plays:get') },
   playlist: {
     pickCover: (id) => ipcRenderer.invoke('playlist:pickCover', id),
     removeCover: (file) => ipcRenderer.invoke('playlist:removeCover', file),
