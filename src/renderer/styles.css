@@ -890,7 +890,9 @@ body.is-playing .vinyl-disc { animation-play-state: running; }
 .fix-info { background: rgba(var(--lime-rgb), .08); color: var(--text); }
 .fix-alert { background: rgba(255, 183, 77, .1); color: #ffcc80; }
 .fix-warn { font-size: 10.5px; color: #ffb74d; white-space: nowrap; }
-.fix-covers { display: flex; gap: var(--m); overflow-x: auto; padding-bottom: var(--s); }
+/* room for the hover / selected shift (XS up and left), which the scrolling row would otherwise
+   cut; the negative margin keeps the row where it was */
+.fix-covers { display: flex; gap: var(--m); overflow-x: auto; padding: var(--xs) 0 var(--s) var(--xs); margin: calc(var(--xs) * -1) 0 0 calc(var(--xs) * -1); }
 .fix-cover { position: relative; width: 120px; flex: none; display: flex; flex-direction: column; gap: var(--s); text-align: left; }
 .fix-cover img { width: 120px; height: 120px; object-fit: cover; border-radius: var(--m); background: var(--bg-2); transition: transform .3s var(--spring), box-shadow .3s; }
 .fix-cover.add { width: 120px; }
@@ -1124,3 +1126,42 @@ html.nav-vt::view-transition-new(root) { animation: vt-in .24s ease both; }
    through the light of the visualizer, otherwise the faint accent text would vanish into it */
 .np.viz-on .np-marquee { z-index: 2; opacity: .55; }
 .np.viz-on .np-marquee-track { color: var(--bg); }
+/* ---- audio CD page: editions, import options and progress, name editing ---- */
+.cd-art { cursor: pointer; }
+.btn.on { border-color: var(--lime); color: var(--lime); }
+.cd-block { padding-top: 0; padding-bottom: var(--l); }
+.cd-block > .ui-label { margin-top: 0; }
+.cd-block .panel { margin: 0; max-width: 920px; }
+.cd-block .panel > .ui-label:first-of-type { margin-top: 0; }
+.cd-block .row-btns { margin-top: var(--xl); }
+.cd-opts { display: flex; align-items: center; flex-wrap: wrap; gap: var(--m); margin-top: var(--m); }
+.cd-opts .sorter { display: inline-flex; }
+.cd-hint { color: var(--faint); font: 400 12px/1.5 var(--text-font); }
+.cd-import .folder { margin: var(--m) 0 0; }
+.cd-import .folder .btn { flex: none; }
+.cd-template { margin: var(--m) 0 var(--s); }
+.cd-template input { width: 100%; }
+.cd-preview { margin: var(--l) 0; padding: var(--m); border-radius: var(--s); background: rgba(0,0,0,.35); border: 1px dashed var(--line-2); font: 400 12px/1.5 ui-monospace, Consolas, monospace; color: var(--muted); overflow-wrap: anywhere; user-select: text; }
+.cd-phase { display: flex; align-items: baseline; justify-content: space-between; gap: var(--m); font-weight: 700; }
+.cd-phase b { font: 900 22px/1 var(--display); color: var(--lime); font-variant-numeric: tabular-nums; }
+.cd-bar { height: var(--s); margin-top: var(--m); border-radius: var(--xs); background: rgba(255,255,255,.08); overflow: hidden; }
+.cd-bar i { display: block; height: 100%; border-radius: var(--xs); background: var(--lime); transition: width .4s var(--ease); }
+.cd-progress.running .cd-bar i { box-shadow: 0 0 var(--m) rgba(var(--lime-rgb), .6); }
+.cd-progress > p { color: var(--muted); margin-top: var(--l); font: 400 13px/1.6 var(--text-font); }
+.cd-progress .cd-error { color: #ff8a7a; }
+.cd-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0 var(--l); margin-top: var(--l); }
+.cd-fields .field { margin-bottom: var(--m); }
+.cd-titles { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--s) var(--l); margin-top: var(--m); }
+.cd-trow { display: flex; align-items: center; gap: var(--m); }
+.cd-trow .num { width: var(--xl); text-align: right; color: var(--faint); font-weight: 700; font-variant-numeric: tabular-nums; }
+.cd-trow input { flex: 1; min-width: 0; height: var(--control-sm); padding: 0 var(--m); border-radius: var(--s); background: rgba(0,0,0,.35); border: 1px solid var(--line); outline: none; font-size: 13px; transition: .2s; }
+.cd-trow input:focus { border-color: var(--lime); box-shadow: 0 0 0 var(--xs) rgba(var(--lime-rgb), .12); }
+.row .q.rip-cur { color: var(--lime); font-weight: 700; font-variant-numeric: tabular-nums; }
+.row .q.rip-ok { color: var(--lime); }
+.row .q.rip-warn { color: #ffb35c; }
+
+/* empty-state messages ("Aucun CD", "Aucun résultat", empty playlist…): centred vertically in the
+   space the page leaves them, the page title or hero staying at the top */
+#view:has(.empty-state) { display: flex; flex-direction: column; }
+#view:has(.empty-state) > .page, #view:has(.empty-state) > .section:has(> .empty-state) { flex: 1 0 auto; display: flex; flex-direction: column; }
+.page > .empty-state, .section > .empty-state { flex: 1; align-content: center; }

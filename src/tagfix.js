@@ -277,4 +277,4 @@ class TagFixer {
   }
 }
 
-module.exports = { search, release, TagFixer, readLocalImage, firstNonEmpty };
+module.exports = { search, release, TagFixer, readLocalImage, firstNonEmpty, writeFile };

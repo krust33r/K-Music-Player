@@ -9,6 +9,7 @@ const tagfix = require('./tagfix');
 const { DiscordPresence } = require('./discord');
 const { ArtistInfo } = require('./artistinfo');
 const { initUpdater } = require('./updater');
+const { CdManager } = require('./cd');
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'kmp', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } },
@@ -70,7 +71,7 @@ async function saveLibrary() {
 
 function isAllowed(p) {
   const n = path.resolve(p).toLowerCase();
-  return [...library.roots, COVERS(), PL_COVERS()].some((r) => n.startsWith(path.resolve(r).toLowerCase() + path.sep));
+  return [...library.roots, COVERS(), PL_COVERS(), path.join(DATA(), 'cd-covers')].some((r) => n.startsWith(path.resolve(r).toLowerCase() + path.sep));
 }
 
 const MIME = {
@@ -128,6 +129,7 @@ function registerMediaProtocol() {
   protocol.handle('kmp', async (req) => {
     const url = new URL(req.url);
     let file = decodeURIComponent(url.pathname.slice(1));
+    if (url.host === 'media' && cd?.isCdPath(file)) return cd.stream(file, req.headers.get('range'));
     if (!isAllowed(file)) return new Response('Forbidden', { status: 403 });
     if (url.host === 'thumb') {
       try { file = await thumbnail(file); } catch { /* fall back to the original image */ }
@@ -200,6 +202,8 @@ function createWindow() {
     if (cmd === 'browser-forward') win.webContents.send('nav', 'forward');
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  // WM_DEVICECHANGE: a disc was inserted or removed
+  if (process.platform === 'win32') win.hookWindowMessage(0x0219, () => cd?.checkSoon());
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
   win.on('closed', () => { if (mini && !mini.isDestroyed()) mini.destroy(); });
   // renderer errors go to the journal too
@@ -535,6 +539,43 @@ ipcMain.handle('lastfm:nowPlaying', lf((t) => lastfm.nowPlaying(t)));
 ipcMain.handle('lastfm:scrobble', lf((t, ts) => lastfm.scrobble(t, ts)));
 ipcMain.handle('lastfm:artistInfo', lf((name) => lastfm.artistInfo(name)));
 
+/* ---- audio CDs (cd.js): playback, identification, secure rip with cyanrip ---- */
+let cd = null;
+function initCd() {
+  cd = new CdManager({
+    app, dataDir: DATA(), log,
+    onChange: (s) => win?.webContents.send('cd:state', s),
+    onRipProgress: (p) => win?.webContents.send('cd:progress', p),
+  });
+  cd.check();
+}
+ipcMain.handle('cd:state', () => (cd ? cd.publicState() : { available: false }));
+ipcMain.handle('cd:refresh', async () => { await cd?.check(); return cd?.publicState(); });
+ipcMain.handle('cd:saveMeta', ok((id, meta) => cd.saveMeta(id, meta)));
+ipcMain.handle('cd:chooseRelease', ok((id, releaseId) => cd.chooseRelease(id, releaseId)));
+ipcMain.handle('cd:pickCover', ok(async (id) => {
+  const res = await dialog.showOpenDialog(win, { title: M('Choisir une pochette', 'Choose a cover'), properties: ['openFile'], filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp'] }] });
+  if (res.canceled || !res.filePaths[0]) return null;
+  await cd.setCover(id, res.filePaths[0]);
+  return cd.publicState();
+}));
+ipcMain.handle('cd:eject', ok(() => cd.eject()));
+ipcMain.handle('cd:pickFolder', ok(async () => {
+  const res = await dialog.showOpenDialog(win, { title: M('Dossier des imports', 'Import folder'), properties: ['openDirectory', 'createDirectory'] });
+  return res.canceled ? null : res.filePaths[0];
+}));
+ipcMain.handle('cd:cancelRip', () => cd?.cancelRip());
+ipcMain.handle('cd:rip', ok(async (opts) => {
+  const root = path.resolve(String(opts?.root || library.roots[0] || ''));
+  if (!opts?.root && !library.roots.length) throw new Error(M('Choisissez un dossier de destination', 'Choose a destination folder'));
+  const res = await cd.rip({ format: opts.format === 'mp3' ? 'mp3' : 'flac', bitrate: [320, 256, 192].includes(+opts.bitrate) ? +opts.bitrate : 320, root, template: String(opts.template || ''), eject: !!opts.eject });
+  // the files join the library: their folder is added to it when it is not already inside one
+  const inside = (p) => library.roots.some((r) => path.resolve(p).toLowerCase().startsWith(path.resolve(r).toLowerCase() + path.sep));
+  if (res.files.length && !inside(res.files[0])) { library.roots.push(root); watchRoots(); }
+  await runScan();
+  return { ...res, library };
+}));
+
 // The app was renamed "K Music Player", but its data (library, settings, Last.fm, tag backups,
 // accent…) stays in the original "K Media Player" folder so nothing is lost.
 app.setPath('userData', path.join(app.getPath('appData'), 'K Media Player'));
@@ -616,6 +657,7 @@ app.whenReady().then(async () => {
   lastfm.flush().catch(() => {});
   await loadLibrary();
   registerMediaProtocol();
+  initCd();
   createWindow();
   await devHooks();
   // still unreadable: keep trying in the background, then tell the window to reload it
@@ -633,4 +675,4 @@ app.whenReady().then(async () => {
   watchRoots();
 });
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => discord.setEnabled(false)); // removes the status from Discord
+app.on('before-quit', () => { discord.setEnabled(false); cd?.cancelRip(); cd?.stopStreams(); }); // removes the status from Discord

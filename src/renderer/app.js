@@ -57,6 +57,7 @@ function fmtSize(b) {
 const plural = (n, one, many) => `${nf.format(n)} ${isMany(n) ? L(many) : L(one)}`;
 
 function codecName(t) {
+  if (t._cd) return 'CD';
   const c = String(t.codec || '');
   if (/layer 3/i.test(c)) return 'MP3';
   if (/vorbis/i.test(c)) return 'Vorbis';
@@ -87,6 +88,8 @@ const ICON = {
   x: icon('x'),
   refresh: icon('refresh'),
   wand: icon('wand'),
+  import: icon('import'),
+  eject: icon('eject'),
   plus: icon('plus'),
   check: icon('check'),
   listPlus: icon('listPlus'),
@@ -216,6 +219,7 @@ function buildIndex() {
   const total = lib.tracks.reduce((s, t) => s + (t.duration || 0), 0);
   const size = lib.tracks.reduce((s, t) => s + (t.size || 0), 0);
   renderLibStats(total, size);
+  buildCdTracks(); // the disc in the drive (its tracks are not part of the library)
 }
 
 /* ---- library stats tiles (sidebar) ---- */
@@ -601,7 +605,7 @@ function render(scroll = 0, animate = scroll === 0) {
   else html = ({
     albums: albumsView, artists: artistsView, genres: genresView, years: yearsView, tracks: tracksView,
     settings: settingsView, album: albumView, artist: artistView, genre: genreView,
-    playlists: playlistsView, playlist: playlistView,
+    playlists: playlistsView, playlist: playlistView, cd: cdView,
   }[route.view] || albumsView)(route.param);
   view.innerHTML = html;
   stagger(view, animate); // no entrance animation when coming back to a scrolled page or after an edit
@@ -933,7 +937,7 @@ function albumKind(a) {
   if (a.tracks.length <= 7 && a.duration < 1800) return L('EP');
   return L('Album');
 }
-function trackRows(tracks, { showArtist = null, showDiscs = false } = {}) {
+function trackRows(tracks, { showArtist = null, showDiscs = false, noAdd = false } = {}) {
   let html = '', disc = null;
   for (const t of tracks) {
     if (showDiscs && t.disc !== disc) { disc = t.disc; html += `<div class="disc">${ICON.disc} ${L('Disque {n}', { n: disc || 1 })}</div>`; }
@@ -943,7 +947,7 @@ function trackRows(tracks, { showArtist = null, showDiscs = false } = {}) {
       <div class="t"><div class="tt">${esc(t.title)}</div>${sub}</div>
       <div class="q">${esc(quality(t))}</div>
       <div class="d">${fmtTime(t.duration)}</div>
-      ${addBtn(t)}</div>`;
+      ${noAdd ? '<span></span>' : addBtn(t)}</div>`;
   }
   return `<div class="tracklist">${html}</div>`;
 }
@@ -1925,6 +1929,294 @@ async function refreshLastfmPanel() {
   $('#lf-enabled')?.addEventListener('change', async (e) => { const r = await api.lastfm.setEnabled(e.target.checked); if (r.ok) lfStatus = r.data; });
 }
 
+/* ================= audio CD (main process: cd.js) =================
+   A disc in the drive shows a "CD" entry in the menu. Its page plays it like an album (tracks are
+   streamed from the drive), lets the names be corrected, and imports it (secure rip by cyanrip,
+   FLAC or MP3) into the library with the chosen folder and file naming. */
+let cdState = { available: false, disc: null, ripping: null };
+let cdAlbum = null;
+let cdIds = [];
+let cdEdit = false;      // name editing open
+let cdImport = false;    // import options open
+let cdLastRip = null;    // result of the last import (shown until the disc changes)
+const RIP_PRESETS = {
+  fr: ['{artiste}/{album}/{piste} - {titre}', '{artiste}/{année} - {album}/{piste} - {titre}', '{artiste}/{album}/{piste}. {titre}', '{artiste} - {album}/{piste} - {titre}'],
+  en: ['{artist}/{album}/{track} - {title}', '{artist}/{year} - {album}/{track} - {title}', '{artist}/{album}/{track}. {title}', '{artist} - {album}/{track} - {title}'],
+};
+const ripPrefs = () => ({ format: 'flac', bitrate: 320, root: null, template: RIP_PRESETS[getLang() === 'en' ? 'en' : 'fr'][0], eject: false, ...store.get('rip', {}) });
+const setRipPref = (k, v) => store.set('rip', { ...ripPrefs(), [k]: v });
+
+function buildCdTracks() {
+  for (const id of cdIds) if (!current() || current().id !== id) byId.delete(id);
+  cdIds = [];
+  cdAlbum = null;
+  const d = cdState.disc;
+  if (!d) return;
+  const m = d.meta || {};
+  const artist = m.artist || L('Artiste inconnu');
+  const title = m.title || L('CD audio');
+  const genre = m.genre ? [m.genre] : [];
+  cdAlbum = {
+    id: 'cd', title, artist, tracks: [], genres: genre, year: m.year || null, cover: d.cover || null, label: m.label || null,
+    duration: d.tracks.reduce((s, t) => s + t.duration, 0), discs: 1, quality: 'CD 16/44.1', hires: false, lossless: true, size: 0,
+  };
+  d.tracks.forEach((x, i) => {
+    const mt = m.tracks?.[i] || {};
+    const t = {
+      id: `cd:${d.id}:${x.n}`, path: `cdda/${d.drive}/${x.n}`, _cd: true,
+      title: mt.title || L('Piste {n}', { n: x.n }), artist: mt.artist || artist, albumArtist: artist, album: title,
+      duration: x.duration, track: x.n, disc: 1, year: m.year || null, genre, cover: d.cover || null,
+      codec: 'PCM', lossless: true, bitDepth: 16, sampleRate: 44100, _album: cdAlbum,
+    };
+    t._s = norm(t.title);
+    cdAlbum.tracks.push(t);
+    byId.set(t.id, t);
+    cdIds.push(t.id);
+  });
+}
+function applyCdState(s, { announce = false } = {}) {
+  const before = cdState.disc?.id || null;
+  cdState = s || { available: false, disc: null };
+  const now = cdState.disc?.id || null;
+  if (before !== now) { cdEdit = false; cdLastRip = null; }
+  // a CD track playing when the disc goes away: playback stops
+  const t = current();
+  if (t?._cd && !now) { audio.pause(); }
+  buildCdTracks();
+  $('#nav-cd').hidden = !now;
+  if (now) $('#nav-cd span').textContent = cdAlbum.title === L('CD audio') ? L('CD audio') : cdAlbum.title;
+  if (announce && now && now !== before) toast(L('CD inséré : {name}', { name: cdAlbum.title }));
+  if (t?._cd && now) { updateNowPlaying(); renderQueue(); }
+  if (route.view === 'cd' && !document.activeElement?.closest?.('.cd-edit')) render(view.scrollTop, false);
+}
+
+function cdView() {
+  const d = cdState.disc, a = cdAlbum;
+  if (!d || !a) return `<div class="page">${emptyState(L('Aucun CD'), L('Insérez un CD audio dans le lecteur : il apparaîtra ici.'))}</div>`;
+  viewTracks = a.tracks.map((t) => t.id);
+  const ripping = cdState.ripping && cdState.ripping.id === d.id ? cdState.ripping : null;
+  const busy = !!ripping;
+  const lookup = { pending: L('Recherche sur MusicBrainz…'), offline: L('MusicBrainz injoignable'), unknown: L('Disque inconnu de MusicBrainz') }[d.lookup];
+  return `<div class="hero">
+      <div class="hero-bg" style="${a.cover ? `background-image:url('${thumb(a.cover)}')` : ''}"></div>
+      <div class="art cd-art" data-act="cd-cover" title="${L('Changer la pochette')}">${art(a.cover, a.title, { full: true })}</div>
+      <div class="hero-text">
+        <div class="eyebrow">${L('CD audio')} · ${esc(d.drive)}</div>
+        <h1>${esc(a.title)}</h1>
+        <div class="by">${a.artist && a.artist !== L('Artiste inconnu') && artistByName.has(a.artist) ? `<a data-artist="${esc(a.artist)}">${esc(a.artist)}</a>` : esc(a.artist)}</div>
+        <div class="facts">${a.year ? `<span>${a.year}</span>` : ''}<span>${plural(a.tracks.length, 'titre', 'titres')}</span><span>${fmtLong(a.duration)}</span><span>CD 16/44.1</span></div>
+        <div class="chips">${a.genres.map((g) => `<span class="chip" style="cursor:default">${esc(g)}</span>`).join('')}${a.label ? `<span class="chip" style="cursor:default">${esc(a.label)}</span>` : ''}${lookup ? `<span class="chip cd-lookup" style="cursor:default">${esc(lookup)}</span>` : ''}</div>
+      </div></div>
+    <div class="actions">
+      <button class="btn primary" data-act="play-view" ${busy ? 'disabled' : ''}>${ICON.play} ${L('Lecture')}</button>
+      <button class="btn" data-act="shuffle-view" ${busy ? 'disabled' : ''}>${ICON.shuffle} ${L('Aléatoire')}</button>
+      <button class="btn${cdImport || busy ? ' on' : ''}" data-act="cd-import" ${cdState.rippable ? '' : 'disabled'}>${ICON.import} ${L('Importer')}</button>
+      <button class="btn${cdEdit ? ' on' : ''}" data-act="cd-edit" ${busy ? 'disabled' : ''}>${ICON.pencil} ${L('Modifier')}</button>
+      <button class="btn" data-act="cd-eject" ${busy ? 'disabled' : ''}>${ICON.eject} ${L('Éjecter')}</button>
+    </div>
+    ${d.releases?.length > 1 && !busy ? cdReleasesHTML(d) : ''}
+    ${busy || cdLastRip ? cdProgressHTML(ripping || cdLastRip) : cdImport ? cdImportHTML() : ''}
+    ${cdEdit && !busy ? cdEditHTML(d, a) : ''}
+    <div class="section">${trackRows(a.tracks, { showArtist: a.artist, noAdd: true })}</div>`;
+}
+// several editions share this disc: the user picks the right one
+function cdReleasesHTML(d) {
+  const cur = d.meta?.releaseId;
+  return `<div class="section cd-block"><div class="ui-label">${L('Édition')}</div><div class="chips">${d.releases.map((r) => {
+    const label = [r.year, r.country, r.label].filter(Boolean).join(' · ') || r.title;
+    return `<button class="chip ${r.id === cur ? 'hi' : ''}" data-act="cd-release" data-release="${esc(r.id)}" title="${esc(`${r.artist} — ${r.title}${r.barcode ? ` (${r.barcode})` : ''}`)}">${esc(label)}</button>`;
+  }).join('')}</div></div>`;
+}
+function cdEditHTML(d, a) {
+  const m = d.meta || {};
+  const f = (id, label, value, extra = '') => `<div class="field"><label for="${id}">${L(label)}</label><input id="${id}" value="${esc(value ?? '')}" spellcheck="false" autocomplete="off" ${extra}></div>`;
+  return `<div class="section cd-block"><div class="panel cd-edit">
+      <h2>${L('Modifier les informations')}</h2>
+      <div class="cd-fields">
+        ${f('cd-artist', 'Artiste', m.artist)}${f('cd-title', 'Album', m.title)}
+        ${f('cd-year', 'Année', m.year || '', 'inputmode="numeric" maxlength="4"')}${f('cd-genre', 'Genre', m.genre)}
+      </div>
+      <div class="ui-label">${L('Titres')}</div>
+      <div class="cd-titles">${a.tracks.map((t, i) => `<div class="cd-trow"><span class="num">${String(t.track).padStart(2, '0')}</span><input data-cd-title="${i}" value="${esc(m.tracks?.[i]?.title || '')}" placeholder="${esc(L('Piste {n}', { n: t.track }))}" spellcheck="false" autocomplete="off"></div>`).join('')}</div>
+      <div class="row-btns"><button class="btn primary small" data-act="cd-save">${ICON.check} ${L('Enregistrer')}</button><button class="btn small" data-act="cd-edit">${L('Annuler')}</button></div>
+    </div></div>`;
+}
+function cdImportHTML() {
+  const p = ripPrefs();
+  const lang = getLang() === 'en' ? 'en' : 'fr';
+  const root = p.root || lib.roots[0] || '';
+  const presets = RIP_PRESETS[lang];
+  const custom = p.custom || !presets.includes(p.template);
+  return `<div class="section cd-block"><div class="panel cd-import">
+      <h2>${L('Importer le CD')}</h2>
+      <p>${L('Copie sécurisée avec cyanrip : chaque passage est relu jusqu’à obtenir une lecture identique, puis comparé à la base AccurateRip. Les tags et la pochette sont écrits, et l’album rejoint votre bibliothèque.')}</p>
+      <div class="ui-label">${L('Format')}</div>
+      <div class="cd-opts">
+        <div class="sorter">${[['flac', 'FLAC'], ['mp3', 'MP3']].map(([k, l]) => `<button data-rip-format="${k}" class="${p.format === k ? 'active' : ''}">${l}</button>`).join('')}</div>
+        ${p.format === 'mp3' ? `<div class="sorter">${[320, 256, 192].map((b) => `<button data-rip-bitrate="${b}" class="${+p.bitrate === b ? 'active' : ''}">${b} kbit/s</button>`).join('')}</div>` : `<span class="cd-hint">${L('Sans perte : identique au CD')}</span>`}
+      </div>
+      <div class="ui-label">${L('Dossier')}</div>
+      <div class="folder">${ICON.folder}<span title="${esc(root)}">${esc(root || L('Aucun dossier choisi'))}</span><button class="btn small" data-act="cd-folder">${L('Changer')}</button></div>
+      <div class="ui-label">${L('Nommage')}</div>
+      <div class="chips cd-presets">${presets.map((t) => `<button class="chip ${t === p.template && !custom ? 'hi' : ''}" data-rip-template="${esc(t)}">${esc(presetLabel(t))}</button>`).join('')}<button class="chip ${custom ? 'hi' : ''}" data-rip-template="">${L('Personnalisé')}</button></div>
+      ${custom ? `<div class="field cd-template"><input id="rip-template" value="${esc(p.template)}" spellcheck="false" autocomplete="off"></div>
+      <p class="cd-hint">${L('Champs : {artiste} {album} {année} {piste} {titre} {disque} {genre}. Un « / » crée un dossier.')}</p>` : ''}
+      <div class="cd-preview" id="rip-preview">${esc(ripPreview(p.template, root, p.format))}</div>
+      <label class="toggle"><input type="checkbox" id="rip-eject" ${p.eject ? 'checked' : ''}> ${L('Éjecter le CD à la fin')}</label>
+      <div class="row-btns"><button class="btn primary" data-act="cd-rip" ${root ? '' : 'disabled'}>${ICON.import} ${L('Lancer l’import')}</button></div>
+    </div></div>`;
+}
+// "{artiste}/{année} - {album}/{piste} - {titre}" -> "Artiste / Année - Album / 01 - Titre"
+function presetLabel(t) {
+  const words = { artist: L('Artiste'), album: L('Album'), year: L('Année'), title: L('Titre'), track: '01', disc: L('Disque'), genre: L('Genre') };
+  return t.replace(/\{([^}]+)\}/g, (m, k) => words[RIP_TOKENS[k.trim().toLowerCase()]] || m).split('/').join(' / ');
+}
+// same rules as the main process (cd.js renderTemplate), for the example under the options
+const RIP_TOKENS = { artiste: 'artist', artist: 'artist', album: 'album', 'année': 'year', annee: 'year', year: 'year', titre: 'title', title: 'title', piste: 'track', track: 'track', disque: 'disc', disc: 'disc', genre: 'genre' };
+function ripPreview(template, root, format) {
+  const a = cdAlbum, t = a?.tracks[0];
+  if (!t) return '';
+  const v = { artist: a.artist, album: a.title, year: a.year || '', title: t.title, track: String(t.track).padStart(2, '0'), disc: '1', genre: a.genres[0] || '' };
+  const clean = (s) => s.replace(/[<>:"/\\|?*]/g, (c) => (c === ':' ? ' -' : c === '"' ? "'" : c === '?' || c === '*' ? '' : '_')).replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '');
+  const segs = String(template || '').replace(/\\/g, '/').split('/').map((seg) => clean(seg.replace(/\{([^}]+)\}/g, (m, k) => {
+    const key = RIP_TOKENS[k.trim().toLowerCase()];
+    return key ? String(v[key] ?? '') : m;
+  }).replace(/\s*-\s*-\s*/g, ' - ').replace(/^\s*-\s*|\s*-\s*$/g, ''))).filter(Boolean);
+  return [root.replace(/[\\/]+$/, ''), ...segs].join('\\') + '.' + (format === 'mp3' ? 'mp3' : 'flac');
+}
+function cdProgressHTML(r) {
+  const d = cdState.disc;
+  const n = d?.tracks.length || 0;
+  const phase = {
+    start: L('Préparation…'), offset: L('Mesure du décalage du lecteur (une seule fois par modèle)…'),
+    rip: r.track ? L('Copie de la piste {n} sur {total}', { n: r.track, total: n }) : L('Lecture du disque…'),
+    tags: L('Écriture des tags et de la pochette…'), done: L('Import terminé'), error: L('L’import a échoué'), cancelled: L('Import annulé'),
+  }[r.phase] || '';
+  const running = !['done', 'error', 'cancelled'].includes(r.phase);
+  let summary = '';
+  if (r.phase === 'done') {
+    const res = r.results || {};
+    const checked = Object.keys(res).filter((k) => /^\d+$/.test(k));
+    const ok = checked.filter((k) => res[k].accurate === true).length;
+    const unknown = checked.filter((k) => res[k].accurate == null).length;
+    summary = `<p>${L('{n} titres importés.', { n: r.files?.length || 0 })} ${ok ? L('{ok} sur {n} identiques à la base AccurateRip.', { ok, n: checked.length }) : unknown === checked.length ? L('Ce disque n’est pas dans la base AccurateRip : la copie a été relue mais ne peut pas être comparée.') : ''}${r.offsetKnown === false ? ' ' + L('Décalage du lecteur inconnu : il sera mesuré avec un disque présent dans AccurateRip.') : ''}</p>`;
+  }
+  if (r.phase === 'error') summary = `<p class="cd-error">${esc(r.error || '')}</p>`;
+  return `<div class="section cd-block"><div class="panel cd-progress${running ? ' running' : ''}">
+      <div class="cd-phase"><span>${esc(phase)}</span><b>${running ? Math.floor(r.percent || 0) + ' %' : ''}</b></div>
+      <div class="cd-bar"><i style="width:${r.phase === 'done' ? 100 : Math.max(0, Math.min(100, r.percent || 0))}%"></i></div>
+      ${summary}
+      <div class="row-btns">${running ? `<button class="btn small" data-act="cd-cancel">${ICON.x} ${L('Annuler')}</button>`
+        : r.phase === 'done' ? `<button class="btn primary small" data-act="cd-open-album">${ICON.disc} ${L('Voir l’album')}</button><button class="btn small" data-act="reveal" data-path="${esc(r.files?.[0] || '')}">${ICON.folder} ${L('Dossier')}</button><button class="btn small" data-act="cd-close-rip">${L('Fermer')}</button>`
+        : `<button class="btn small" data-act="cd-close-rip">${L('Fermer')}</button>`}</div>
+    </div></div>`;
+}
+// per track state in the track list while importing: waiting, %, AccurateRip check
+function paintRipRows(r) {
+  if (route.view !== 'cd' || !cdAlbum) return;
+  for (const t of cdAlbum.tracks) {
+    const q = view.querySelector(`.row[data-track="${CSS.escape(t.id)}"] .q`);
+    if (!q) continue;
+    let txt = 'CD 16/44.1', cls = '';
+    if (r && ['rip', 'tags', 'offset', 'start'].includes(r.phase)) {
+      if (r.phase === 'tags' || (r.track && t.track < r.track)) { txt = L('Copié'); cls = 'ok'; }
+      else if (r.track === t.track) { txt = `${Math.floor(r.trackPercent || 0)} %`; cls = 'cur'; }
+      else txt = L('En attente');
+    }
+    if (r && r.phase === 'done') {
+      const res = r.results?.[t.track];
+      txt = res?.accurate === true ? `${L('AccurateRip')} ✓` : res?.accurate === false ? L('Non vérifié') : L('Copié');
+      cls = res?.accurate === true ? 'ok' : res?.accurate === false ? 'warn' : 'ok';
+    }
+    q.textContent = txt;
+    q.className = 'q' + (cls ? ' rip-' + cls : '');
+  }
+}
+function onCdProgress(p) {
+  cdState.ripping = p;
+  if (route.view !== 'cd') return;
+  const box = view.querySelector('.cd-progress');
+  if (!box || !['rip', 'offset', 'start', 'tags'].includes(p.phase)) { if (['done', 'error', 'cancelled'].includes(p.phase)) cdLastRip = p; render(view.scrollTop, false); return; }
+  box.closest('.cd-block').outerHTML = cdProgressHTML(p);
+  paintRipRows(p);
+}
+async function cdAction(act, el) {
+  const d = cdState.disc;
+  switch (act) {
+    case 'cd-import': cdImport = !cdImport; cdEdit = false; cdLastRip = null; return render(view.scrollTop, false);
+    case 'cd-edit': cdEdit = !cdEdit; if (cdEdit) cdImport = false; return render(view.scrollTop, false);
+    case 'cd-eject': if (current()?._cd) audio.pause(); return api.cd.eject();
+    case 'cd-cover': { if (!d) return; const r = await api.cd.pickCover(d.id); if (r && !r.ok) toast(r.error); return; }
+    case 'cd-release': { if (!d) return; const r = await api.cd.chooseRelease(d.id, el.dataset.release); if (r?.ok) applyCdState(r.data); return; }
+    case 'cd-save': {
+      if (!d) return;
+      const val = (id) => $('#' + id)?.value.trim() || '';
+      const meta = {
+        artist: val('cd-artist'), title: val('cd-title'), year: parseInt(val('cd-year'), 10) || null, genre: val('cd-genre'),
+        tracks: [...view.querySelectorAll('[data-cd-title]')].map((i) => ({ title: i.value.trim(), artist: d.meta?.tracks?.[+i.dataset.cdTitle]?.artist || '' })),
+      };
+      const r = await api.cd.saveMeta(d.id, meta);
+      cdEdit = false;
+      if (r?.ok) applyCdState(r.data); else render(view.scrollTop, false);
+      return;
+    }
+    case 'cd-folder': { const r = await api.cd.pickFolder(); if (r?.ok && r.data) { setRipPref('root', r.data); render(view.scrollTop, false); } return; }
+    case 'cd-rip': {
+      if (!d) return;
+      if (current()?._cd) audio.pause(); // cyanrip needs the drive for itself
+      const p = ripPrefs();
+      cdImport = false;
+      cdLastRip = null;
+      cdState.ripping = { id: d.id, phase: 'start', percent: 0 };
+      render(view.scrollTop, false);
+      paintRipRows(cdState.ripping);
+      const r = await api.cd.rip({ format: p.format, bitrate: p.bitrate, root: p.root || lib.roots[0], template: p.template, eject: p.eject });
+      if (r.ok) {
+        lib = r.data.library;
+        buildIndex();
+        buildCdTracks();
+        cdLastRip = { ...(cdLastRip || {}), phase: 'done', files: r.data.files, results: r.data.results, offsetKnown: r.data.offset != null };
+        toast(L('Import terminé : {name}', { name: cdAlbum?.title || '' }));
+      } else if (r.error !== 'cancelled') cdLastRip = { phase: 'error', error: r.error };
+      else cdLastRip = null;
+      cdState.ripping = null;
+      if (route.view === 'cd') { render(view.scrollTop, false); if (cdLastRip) paintRipRows(cdLastRip); }
+      return;
+    }
+    case 'cd-cancel': return api.cd.cancelRip();
+    case 'cd-close-rip': cdLastRip = null; return render(view.scrollTop, false);
+    case 'cd-open-album': {
+      const file = cdLastRip?.files?.[0];
+      const t = file && lib.tracks.find((x) => x.path === file);
+      const a = t && byId.get(t.id)?._album;
+      if (a) go('album', a.id);
+      return;
+    }
+  }
+}
+// import options: format, bitrate, naming
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-rip-format],[data-rip-bitrate],[data-rip-template]');
+  if (!b) return;
+  const d = b.dataset;
+  if (d.ripFormat) setRipPref('format', d.ripFormat);
+  else if (d.ripBitrate) setRipPref('bitrate', +d.ripBitrate);
+  else if (d.ripTemplate != null) {
+    const custom = d.ripTemplate === '';
+    store.set('rip', { ...ripPrefs(), custom, ...(custom ? {} : { template: d.ripTemplate }) });
+  }
+  render(view.scrollTop, false);
+  if (d.ripTemplate === '') $('#rip-template')?.focus();
+});
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'rip-template') {
+    setRipPref('template', e.target.value);
+    const p = ripPrefs();
+    $('#rip-preview').textContent = ripPreview(p.template, p.root || lib.roots[0] || '', p.format);
+  }
+});
+document.addEventListener('change', (e) => { if (e.target.id === 'rip-eject') setRipPref('eject', e.target.checked); });
+
 /* ================= player ================= */
 // Two audio elements: the one playing ("audio") and a standby one that preloads the next track.
 // When a track ends, the standby element, already buffered, starts at once and the two swap
@@ -2344,7 +2636,7 @@ function renderQueue() {
         <div class="a"><a data-artist="${esc(ref.artist)}">${esc(ref.artist)}</a></div>
         <div class="m">${[album?.year, plural(tracks.length, 'titre', 'titres'), fmtLong(total)].filter(Boolean).join(' / ')}</div>
       </div>
-      ${album ? `<button class="icon-btn q-fix" data-act="fix-album" data-fix-album="${album.id}" title="${L('Corriger les tags et la pochette')}">${ICON.wand}</button>` : ''}
+      ${album && album.id !== 'cd' ? `<button class="icon-btn q-fix" data-act="fix-album" data-fix-album="${album.id}" title="${L('Corriger les tags et la pochette')}">${ICON.wand}</button>` : ''}
     </div>`;
 
   let html;
@@ -2616,6 +2908,7 @@ document.addEventListener('click', async (e) => {
   if (d.jump) { flushDeferred(); scrollToEl(document.getElementById(d.jump.startsWith('d-') ? d.jump : 'y-' + d.jump)); return; }
   if (d.view) { go(d.view); return; }
   if (d.act) return action(d.act, el);
+  if (d.album === 'cd') return go('cd');
   if (d.album) { navSource = el.closest('.card')?.querySelector('.art') || null; return go('album', d.album); }
   if (d.artist) return artistByName.has(d.artist) ? go('artist', d.artist) : null;
   if (d.genre) return go('genre', d.genre);
@@ -2649,6 +2942,7 @@ $('#q-list').addEventListener('contextmenu', (e) => {
 });
 
 async function action(act, el) {
+  if (act.startsWith('cd-')) return cdAction(act, el);
   switch (act) {
     case 'queue-close': return setQueueOpen(false);
     case 'fix-album': return fixAlbum(albumById.get(el.dataset.fixAlbum));
@@ -2992,6 +3286,11 @@ const bootStart = performance.now();
   initVisualizer();
   applyNav();
   applyScale();
+  if (api.cd) {
+    api.cd.state().then((s) => applyCdState(s));
+    api.cd.onState((s) => applyCdState(s, { announce: true }));
+    api.cd.onProgress(onCdProgress);
+  }
   api.discord?.setEnabled(store.get('discord', true));
   api.plays?.get().then((list) => { (list || []).forEach(countPlay); if (['albums', 'artists'].includes(route.view) && sortState[route.view]?.key === 'plays') render(view.scrollTop, false); });
   if (store.get('autoUpdate', true)) setTimeout(() => checkUpdates(false), 5000); // a little after the start, not to slow it down

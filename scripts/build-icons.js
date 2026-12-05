@@ -56,6 +56,10 @@ const ICONS = {
   imagePlus: 'image-plus',
   mosaic: 'layout-grid',
   radio: 'radio',
+  cd: 'disc',
+  eject: 'eject',
+  import: 'hard-drive-download',
+  alert: 'circle-alert',
 };
 
 // Window control glyphs, drawn for this app (Lucide's minus / square / x have different

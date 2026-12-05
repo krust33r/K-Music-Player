@@ -72,6 +72,14 @@ Scrobbling **Last.fm** (avec file d'attente hors ligne), statut **Discord** « �
 
 </td>
 </tr>
+<tr>
+<td colspan="2" valign="top">
+
+### <img src="docs/icons/disc-3.svg" width="22" align="top"> Vos CD aussi
+Insérez un CD audio : il apparaît dans le menu, reconnu par **MusicBrainz** avec sa pochette, et se lit comme n'importe quel album. Un clic sur **Importer** le copie en **FLAC** ou en **MP3** avec [cyanrip](https://github.com/cyanreg/cyanrip) : chaque passage est relu jusqu'à obtenir une lecture identique, le décalage du lecteur est mesuré automatiquement, et chaque piste est comparée à la base **AccurateRip**. Les tags et la pochette sont écrits, les fichiers rangés selon le modèle de votre choix (`Artiste/Année - Album/01 - Titre`…), et l'album rejoint la bibliothèque.
+
+</td>
+</tr>
 </table>
 
 <br>
@@ -143,6 +151,8 @@ L'app ne contacte Internet que pour ce qui suit :
 | Service | Quand | Ce qui est envoyé |
 |---|---|---|
 | MusicBrainz, Deezer | page d'un artiste, photos des artistes, correcteur, pochette du statut Discord | nom de l'artiste, titres de ses albums |
+| MusicBrainz, Cover Art Archive | CD inséré | l'identifiant du disque (calculé à partir de la durée des pistes) |
+| AccurateRip | import d'un CD | l'identifiant du disque, pour comparer la copie |
 | Apple Music, Cover Art Archive | correcteur de tags, pochettes | nom de l'artiste et de l'album |
 | Last.fm | si vous connectez votre compte | les titres écoutés (scrobbling) |
 | Discord | si Discord est ouvert sur l'ordinateur (désactivable) | le titre en cours, en local, à l'application Discord |
@@ -167,9 +177,10 @@ npm start
 
 | Commande | Rôle |
 |---|---|
-| `npm run dist` | crée l'installateur dans `dist/` |
+| `npm run vendor` | prépare `vendor/` : compile le petit lecteur de CD (`native/cdda.cs`, avec le compilateur C# fourni par Windows) et télécharge cyanrip depuis sa release officielle (empreinte SHA-256 vérifiée) |
+| `npm run dist` | crée l'installateur dans `dist/` (lance `npm run vendor` avant) |
 | `npm run icons` | régénère les pictos utilisés (déclarés dans `scripts/build-icons.js`) |
 
 Pour publier une version qui se diffuse par mise à jour automatique, joignez à la release GitHub les trois fichiers de `dist/` : l'installateur, son `.blockmap` et `latest.yml`.
 
-Construit avec [Electron](https://www.electronjs.org), [music-metadata](https://github.com/borewit/music-metadata), [node-taglib-sharp](https://github.com/benrr101/node-taglib-sharp) et [electron-updater](https://www.electron.build/auto-update). Pictos [Lucide](https://lucide.dev). Données : [MusicBrainz](https://musicbrainz.org), [Cover Art Archive](https://coverartarchive.org), [Deezer](https://www.deezer.com), [Apple Music](https://music.apple.com), [Last.fm](https://www.last.fm).
+Construit avec [Electron](https://www.electronjs.org), [music-metadata](https://github.com/borewit/music-metadata), [node-taglib-sharp](https://github.com/benrr101/node-taglib-sharp) et [electron-updater](https://www.electron.build/auto-update). Import des CD : [cyanrip](https://github.com/cyanreg/cyanrip) (LGPL-2.1, livré tel quel, voir `licenses/cyanrip.txt`) et [AccurateRip](http://www.accuraterip.com). Pictos [Lucide](https://lucide.dev). Données : [MusicBrainz](https://musicbrainz.org), [Cover Art Archive](https://coverartarchive.org), [Deezer](https://www.deezer.com), [Apple Music](https://music.apple.com), [Last.fm](https://www.last.fm).

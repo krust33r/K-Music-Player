@@ -1,0 +1,14 @@
+cyanrip (vendor/cyanrip.exe)
+============================
+
+K Music Player imports audio CDs with cyanrip, a secure CD ripper, run as a separate program.
+
+  Project:  https://github.com/cyanreg/cyanrip
+  Version:  0.9.3.1 (official Windows build, cyanrip-win64.exe)
+  Source:   https://github.com/cyanreg/cyanrip/releases/tag/v0.9.3.1
+  License:  GNU Lesser General Public License, version 2.1 or later
+            https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+
+cyanrip is not modified. Its source code, and that of the libraries it is built with
+(FFmpeg, libcdio-paranoia, libmusicbrainz, ...), is available from the project page above.
+You may replace vendor/cyanrip.exe in the installation folder with your own build.
