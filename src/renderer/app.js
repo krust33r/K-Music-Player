@@ -4,7 +4,7 @@ import { openFixer } from './fixer.js';
 import { initTooltips, setTip } from './tooltip.js';
 import { openColorPicker } from './colorpicker.js';
 import { overlayScrollbar } from './scrollbar.js';
-import { createVisualizer, VIZ_MODES } from './visualizer.js';
+import { createVisualizer, VIZ_MODES, SECRET_VIZ } from './visualizer.js';
 import { t as L, isMany, locale, getLang, setLang, LANGS, translateStatic } from './i18n.js';
 import { initPlaylists, playlists, getPlaylist, createPlaylist, renamePlaylist, deletePlaylist, setPlaylistCover, addTracks, removeTrackAt, moveTrack } from './playlists.js';
 import { applyAccent, transitionAccent, currentAccent, accentSetting, setAccentSetting, accentFromCover, brandSrc, PRESETS, DEFAULT_ACCENT } from './accent.js';
@@ -220,6 +220,7 @@ function buildIndex() {
   const size = lib.tracks.reduce((s, t) => s + (t.size || 0), 0);
   renderLibStats(total, size);
   buildCdTracks(); // the disc in the drive (its tracks are not part of the library)
+  addExternalTracks(); // files opened from Windows that are not in the library
 }
 
 /* ---- library stats tiles (sidebar) ---- */
@@ -384,7 +385,7 @@ function groupedList(list, kind, card, unitOne, unitMany) {
   if (groups.length === 1 && groups[0].k == null) return `<div class="grid">${chunked(list, card)}</div>`;
   jumpGroups = groups.length >= 4 ? { list: groups.map((g) => ({ label: g.k, n: g.items.length })), one: unitOne, many: unitMany } : null;
   const jump = jumpGroups ? ` class="jumpable" title="${L('Aller à un autre groupe')}"` : '';
-  const groupHtml = (g) => `<section class="group" data-group="${groups.indexOf(g)}"><div class="group-label"><h3${jump}>${esc(g.k)}</h3><span>${plural(g.items.length, unitOne, unitMany)}</span></div>
+  const groupHtml = (g) => `<section class="group" data-group="${groups.indexOf(g)}"><div class="group-label"><div class="gl"><h3${jump}>${esc(g.k)}</h3><span>${plural(g.items.length, unitOne, unitMany)}</span></div></div>
     <div class="grid">${g.items.map(card).join('')}</div></section>`;
   // whole groups per slice: the first slice holds at least ~72 items
   let firstGroups = 0, n = 0;
@@ -1837,6 +1838,11 @@ function settingsView() {
     </div>
     <div class="panel" id="lf-panel"></div>
     <div class="panel">
+      <h2>${L('Lecteur par défaut')}</h2>
+      <p>${L('Ouvrez vos fichiers audio (MP3, FLAC, AAC, Ogg, Opus, WAV) avec K Music Player d’un double-clic. Windows demande de faire ce choix vous-même : le bouton ouvre la page des applications par défaut, où il suffit de cliquer sur « Définir par défaut ».')}</p>
+      <div class="row-btns"><button class="btn small" data-act="default-apps">${ICON.ext} ${L('Choisir K Music Player par défaut')}</button></div>
+    </div>
+    <div class="panel">
       <h2>Discord</h2>
       <p>${L("Affiche le morceau en cours dans votre statut Discord, avec sa pochette, tant que l'application Discord est ouverte sur cet ordinateur. Le statut disparaît à la pause.")}</p>
       <label class="toggle"><input type="checkbox" id="discord-enabled" ${store.get('discord', true) ? 'checked' : ''}> ${L('Afficher la musique en cours sur Discord')}</label>
@@ -2217,6 +2223,62 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', (e) => { if (e.target.id === 'rip-eject') setRipPref('eject', e.target.checked); });
 
+/* ================= audio files opened from Windows =================
+   Double-click, "Open with" or K as the default player: the main process hands over the files.
+   A file of the library plays as itself; any other file is played without being added to the
+   library (it gets an album of its own, so the player, the queue and the album page work).
+   Several files opened at once (one launch per file) are queued one after the other. */
+const extTracks = new Map();
+let lastOpenAt = 0;
+function addExternalTracks() {
+  const albumsOut = new Map();
+  for (const [id, t] of extTracks) {
+    if (byId.has(id) && !byId.get(id)._ext) { extTracks.delete(id); continue; } // now in the library
+    t._ext = true;
+    t._o ||= { artist: t.artist, album: t.album, albumArtist: t.albumArtist };
+    t.artist = unknownLabel(t._o.artist);
+    t.album = unknownLabel(t._o.album);
+    t.albumArtist = unknownLabel(t._o.albumArtist);
+    t.genre ||= [];
+    t._s = norm(t.title);
+    const key = 'x' + norm(t._o.albumArtist) + '\u0000' + norm(t._o.album);
+    let a = albumsOut.get(key);
+    if (!a) albumsOut.set(key, (a = { id: albumId(key), title: t.album, artist: t.albumArtist, tracks: [], genres: [], year: null, duration: 0, cover: null, label: null, size: 0, _ext: true }));
+    a.tracks.push(t);
+    t.genre.forEach((g) => { if (!a.genres.includes(g)) a.genres.push(g); });
+    if (t.year && (!a.year || t.year < a.year)) a.year = t.year;
+    a.duration += t.duration || 0;
+    a.size += t.size || 0;
+    a.cover ||= t.cover;
+    a.label ||= t.label;
+    t._album = a;
+    byId.set(id, t);
+  }
+  for (const a of albumsOut.values()) {
+    a.tracks.sort((x, y) => (x.disc || 1) - (y.disc || 1) || (x.track || 999) - (y.track || 999) || cmp(x.title, y.title));
+    a.discs = new Set(a.tracks.map((t) => t.disc || 1)).size;
+    a.quality = quality(a.tracks[0]);
+    a.hires = a.tracks.some(isHiRes);
+    a.lossless = a.tracks.every((t) => t.lossless);
+    a.codec = codecName(a.tracks[0]);
+    albumById.set(a.id, a);
+  }
+}
+function playOpened(list) {
+  const ids = [];
+  for (const x of list || []) {
+    if (x.id && byId.has(x.id)) ids.push(x.id);
+    else if (x.track) { extTracks.set(x.track.id, x.track); ids.push(x.track.id); }
+  }
+  if (!ids.length) return;
+  addExternalTracks();
+  const now = Date.now();
+  // the files of one selection arrive a few at a time: the later ones go after the first
+  if (now - lastOpenAt < 2000 && current()) enqueue(ids, false);
+  else playList(ids, 0, { shuffle: false });
+  lastOpenAt = now;
+}
+
 /* ================= player ================= */
 // Two audio elements: the one playing ("audio") and a standby one that preloads the next track.
 // When a track ends, the standby element, already buffered, starts at once and the two swap
@@ -2472,8 +2534,32 @@ function ensureAudioGraph() {
     viz.analyser.smoothingTimeConstant = 0.78;
     for (const el of players) viz.ctx.createMediaElementSource(el).connect(viz.analyser);
     viz.analyser.connect(viz.ctx.destination);
+    viz.analyser.minDecibels = -100; viz.analyser.maxDecibels = -30; // the starting window (see autoRange)
     viz.data = new Uint8Array(viz.analyser.frequencyBinCount);
   } catch (e) { console.warn('audio analyser disabled', e); }
+}
+/* The analyser turns decibels into 0..255 over a fixed window (-100 to -30 dB by default). Loudly
+   mastered records sit above it: everything reads 255, and the visualizers (and the logo) have
+   nothing left to follow. Automatic range: the top of the window follows the loudest recent peak
+   (instantly up, slowly down), never below the default -30 dB, so normal records look as before
+   and loud ones keep their contrasts. */
+const RANGE_DB = 70;
+function autoRange(now = performance.now()) {
+  const an = viz.analyser, d = viz.data;
+  const dt = Math.min(0.1, (now - (viz.rangeAt || now)) / 1000);
+  viz.rangeAt = now;
+  let top = 0, clipped = 0;
+  for (let i = 1; i < 200; i++) { if (d[i] > top) top = d[i]; if (d[i] >= 254) clipped++; }
+  const max = an.maxDecibels, min = an.minDecibels;
+  const peak = min + (top / 255) * (max - min) + (clipped > 2 ? 4 : 0); // saturated: the real peak is higher
+  viz.peakDb = Math.max(peak, (viz.peakDb ?? max) - dt * 1.5);
+  const target = Math.min(-5, Math.max(-30, viz.peakDb + 2));
+  const next = target > max ? max + Math.min(target - max, dt * 40) : max - Math.min(max - target, dt * 3);
+  if (Math.abs(next - max) < 0.05) return;
+  try {
+    if (next > max) { an.maxDecibels = next; an.minDecibels = next - RANGE_DB; }
+    else { an.minDecibels = next - RANGE_DB; an.maxDecibels = next; }
+  } catch {}
 }
 function vizLoop() {
   if (!viz.analyser) return;
@@ -2482,7 +2568,7 @@ function vizLoop() {
     // fade back to rest after a pause, then stop the loop
     for (let i = 0; i < viz.data.length; i++) viz.data[i] = Math.max(0, viz.data[i] - 6);
     idle = !viz.data.some((v) => v > 0);
-  } else viz.analyser.getByteFrequencyData(viz.data);
+  } else { viz.analyser.getByteFrequencyData(viz.data); autoRange(); }
   let bass = 0;
   for (let i = 1; i < 8; i++) bass += viz.data[i];
   const beat = Math.max(0, (bass / (7 * 255) - 0.35) / 0.65);
@@ -2492,7 +2578,7 @@ function vizLoop() {
   if (Math.abs(beat - viz.lastBeat) > 0.015 || (beat === 0 && viz.lastBeat !== 0)) {
     viz.lastBeat = beat;
     const v = beat.toFixed(3);
-    viz.logo ||= $('.brand-logo');
+    viz.logo ||= $('.brand'); // the logo and, once unlocked, the record
     viz.logo?.style.setProperty('--beat', v);
     viz.play ||= $('#play');
     viz.play?.style.setProperty('--beat', v); // its glow follows the music too
@@ -2516,6 +2602,7 @@ function updateNowPlaying() {
   document.title = `${t.title} — ${t.artist}`;
   if ('mediaSession' in navigator) setMediaSession(t);
   autoAccent(t);
+  if (egg.vinyl) paintVinylLabel();
   markPlaying();
   if ($('#np').classList.contains('open')) renderNP();
   miniSync();
@@ -2718,7 +2805,7 @@ function initMini() {
 
 /* ---- audio visualizers of the now-playing view (visualizer.js) ----
    Up / down arrows on the left (or the keyboard arrows) go through the cover and 8 visualizers. */
-const VIZ_NAMES = { cover: 'Pochette', topo: 'Topographie', circle: 'Spectre circulaire', spectro: 'Spectrogramme', aurora: 'Aurore', julia: 'Fractale', nebula: 'Nébuleuse', sphere: 'Sphère', waves: 'Ondes' };
+const VIZ_NAMES = { cover: 'Pochette', topo: 'Topographie', circle: 'Spectre circulaire', spectro: 'Spectrogramme', aurora: 'Aurore', julia: 'Fractale', nebula: 'Nébuleuse', sphere: 'Sphère', waves: 'Ondes', neon: 'Néon' };
 let visualizer = null, vizNameTimer = 0;
 let accentRGB = null, accentAt = 0;
 function initVisualizer() {
@@ -2744,11 +2831,11 @@ function initVisualizer() {
   $('#viz-next').addEventListener('click', () => stepViz(1));
 }
 function setVizMode(m, flash = true) {
-  if (!VIZ_MODES.includes(m)) m = 'cover';
+  if (!vizModes().includes(m)) m = 'cover';
   visualizer.setMode(m);
   store.set('viz', m);
   $('#np').classList.toggle('viz-on', m !== 'cover');
-  $('#viz-n').textContent = String(VIZ_MODES.indexOf(m) + 1).padStart(2, '0');
+  $('#viz-n').textContent = String(vizModes().indexOf(m) + 1).padStart(2, '0');
   if (!flash) return;
   const el = $('#viz-name');
   el.textContent = L(VIZ_NAMES[m]);
@@ -2757,9 +2844,140 @@ function setVizMode(m, flash = true) {
   vizNameTimer = setTimeout(() => el.classList.remove('on'), 1400);
 }
 function stepViz(d) {
-  const i = VIZ_MODES.indexOf(visualizer.mode);
-  setVizMode(VIZ_MODES[(i + d + VIZ_MODES.length) % VIZ_MODES.length]);
+  const modes = vizModes(), i = modes.indexOf(visualizer.mode);
+  setVizMode(modes[(i + d + modes.length) % modes.length]);
 }
+
+/* ================= easter egg: the logo =================
+   Quick clicks on the logo (less than 0.7 s apart):
+   - 3 clicks: unlocks a secret visualizer (the K as a neon sign), kept for good in the rotation,
+     and opens it. It opens once the clicks stop, so that going on to 5 is still possible.
+   - 5 clicks: the logo turns into a small record spinning with the music. Grab it to scratch:
+     the track follows the hand (faster, slower, back), pitch included, then spins up again on
+     release. 5 quick clicks again bring the logo back. */
+const egg = { clicks: 0, last: 0, vinyl: false, angle: 0, raf: 0, t: 0, drag: null, ease: 0 };
+const SPIN = (Math.PI * 2) / 1.8; // 33 1/3 rpm: one turn in 1.8 s
+const vizUnlocked = () => !!store.get('vizSecret', false);
+const vizModes = () => (vizUnlocked() ? [...VIZ_MODES, SECRET_VIZ] : VIZ_MODES);
+
+function eggClick() {
+  const now = performance.now();
+  egg.clicks = now - egg.last < 700 ? egg.clicks + 1 : 1;
+  egg.last = now;
+  clearTimeout(egg.timer);
+  if (egg.clicks === 5) { setVinyl(!egg.vinyl); egg.clicks = 0; } // counted again from zero: 5 more clicks switch back
+  else if (egg.clicks >= 3 && egg.clicks < 5) egg.timer = setTimeout(unlockSecretViz, 700); // the clicks stopped at 3 or 4
+}
+function setVinyl(on) {
+  egg.vinyl = on;
+  const brand = $('.brand');
+  let v = $('.brand-vinyl');
+  if (on && !v) {
+    v = document.createElement('div');
+    v.className = 'brand-vinyl';
+    v.innerHTML = '<div class="bv-disc"><div class="bv-label"></div></div>';
+    brand.insertBefore(v, brand.firstChild);
+    bindScratch(v);
+  }
+  brand.classList.toggle('egg-vinyl', on);
+  refreshDragRegions(); // the record (or the logo back) must not be taken for the window's drag area
+  if (on) {
+    paintVinylLabel();
+    if (!store.get('vinylSeen', false)) { store.set('vinylSeen', true); toast(L('Wiki-wiki ! Attrapez le disque pour scratcher.')); }
+    spinLoop();
+  }
+}
+function paintVinylLabel() {
+  const label = $('.bv-label');
+  if (!label) return;
+  const t = current();
+  label.style.backgroundImage = t?.cover ? `url('${thumb(t.cover)}')` : '';
+}
+// the record turns with the music (rate included), and stops with it
+function spinLoop() {
+  if (egg.raf) return;
+  egg.t = performance.now();
+  const tick = (now) => {
+    egg.raf = 0;
+    if (!egg.vinyl) return;
+    const dt = Math.min(0.1, (now - egg.t) / 1000);
+    egg.t = now;
+    if (!egg.drag && !audio.paused) egg.angle += dt * SPIN * (audio.playbackRate || 1);
+    const disc = $('.bv-disc');
+    if (disc) disc.style.transform = `rotate(${egg.angle}rad)`;
+    egg.raf = requestAnimationFrame(tick);
+  };
+  egg.raf = requestAnimationFrame(tick);
+}
+// Scratch: the angle of the pointer around the centre drives the record. Forward: the playback
+// rate follows the hand (pitch not preserved, like a real record). Backward: small jumps back.
+// Held still: silence. Release: the record spins up to speed again.
+function bindScratch(v) {
+  const angleAt = (e) => { const r = v.getBoundingClientRect(); return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)); };
+  v.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    try { v.setPointerCapture(e.pointerId); } catch {}
+    cancelAnimationFrame(egg.ease);
+    egg.drag = { a: angleAt(e), x: e.clientX, y: e.clientY, moved: false, t: performance.now(), speed: 0, muted: audio.muted, back: 0, lastSeek: 0 };
+    v.classList.add('grab');
+    if (!audio.paused) { audio.preservesPitch = false; audio.muted = true; } // the hand stops the record
+  });
+  v.addEventListener('pointermove', (e) => {
+    const d = egg.drag;
+    if (!d) return;
+    if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) > 6) d.moved = true; // a small slip of the mouse is still a click
+    const a = angleAt(e);
+    let delta = a - d.a;
+    if (delta > Math.PI) delta -= Math.PI * 2;
+    if (delta < -Math.PI) delta += Math.PI * 2;
+    d.a = a;
+    egg.angle += delta;
+    const now = performance.now(), dt = Math.max(0.008, (now - d.t) / 1000);
+    d.t = now;
+    d.speed = d.speed * 0.5 + (delta / dt / SPIN) * 0.5; // relative to the normal speed
+    if (audio.paused) return;
+    if (d.speed > 0.08) {
+      audio.muted = d.muted;
+      audio.playbackRate = Math.min(4, Math.max(0.25, d.speed));
+    } else if (d.speed < -0.08) {
+      // backwards: the media element cannot play in reverse, so it jumps back in small steps
+      audio.muted = d.muted;
+      audio.playbackRate = 0.5;
+      d.back += delta / SPIN;
+      if (now - d.lastSeek > 45) { audio.currentTime = Math.max(0, audio.currentTime + d.back); d.back = 0; d.lastSeek = now; }
+    } else audio.muted = true;
+  });
+  const release = (e) => {
+    const d = egg.drag;
+    if (!d) return;
+    egg.drag = null;
+    v.classList.remove('grab');
+    try { v.releasePointerCapture(e.pointerId); } catch {}
+    audio.muted = d.muted;
+    if (!d.moved) { audio.preservesPitch = true; audio.playbackRate = 1; eggClick(); return; } // a plain click counts
+    // spin-up to the normal speed (pitch slides up, like a turntable)
+    const from = audio.paused ? 1 : Math.min(4, Math.max(0.25, d.speed > 0 ? d.speed : 0.25)), t0 = performance.now();
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / 450);
+      audio.playbackRate = from + (1 - from) * (1 - Math.pow(1 - k, 3));
+      if (k < 1) egg.ease = requestAnimationFrame(step);
+      else { audio.playbackRate = 1; audio.preservesPitch = true; }
+    };
+    egg.ease = requestAnimationFrame(step);
+  };
+  v.addEventListener('pointerup', release);
+  v.addEventListener('pointercancel', release);
+}
+function unlockSecretViz() {
+  const first = !vizUnlocked();
+  store.set('vizSecret', true);
+  toast(first ? L('Visualiseur secret débloqué : {name}', { name: L(VIZ_NAMES[SECRET_VIZ]) }) : L(VIZ_NAMES[SECRET_VIZ]));
+  if (!current()) return;
+  setVizMode(SECRET_VIZ, true);
+  if (!npOpen()) openNP();
+}
+$('.brand-logo').addEventListener('click', eggClick);
 
 /* ---- now playing overlay ---- */
 const npOpen = () => $('#np').classList.contains('open');
@@ -2949,6 +3167,7 @@ async function action(act, el) {
     case 'play-view': return playList(viewTracks, 0, { shuffle: false });
     case 'shuffle-view': return playList(viewTracks, 0, { shuffle: true });
     case 'artist-radio': return artistRadio();
+    case 'default-apps': return api.defaultApps?.();
     case 'update-check': return checkUpdates(true);
     case 'update-download': api.update.download(); return onUpdateEvent({ type: 'progress', percent: 0 });
     case 'update-install': return api.update.install();
@@ -3302,6 +3521,11 @@ const bootStart = performance.now();
     if (t) { load(false, { at: s.time || 0, restore: true }); setQueueOpen(store.get('queueOpen', false)); }
   }
   render();
+  // files opened from Windows (K as the default player): at launch, and while the app is open
+  if (api.opened) {
+    api.opened.take().then(playOpened).catch(() => {});
+    api.opened.onFiles(playOpened);
+  }
   // splash: let the sigle play its entrance, then fade out
   const shown = performance.now() - bootStart;
   setTimeout(() => {

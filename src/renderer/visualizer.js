@@ -8,6 +8,8 @@
 //   music is paused (the image settles, then the loop slows down to a few frames per second).
 
 export const VIZ_MODES = ['cover', 'topo', 'circle', 'spectro', 'aurora', 'julia', 'nebula', 'sphere', 'waves'];
+export const SECRET_VIZ = 'neon'; // unlocked by clicking the logo (see app.js)
+const ALL_MODES = [...VIZ_MODES, SECRET_VIZ];
 const GL_MODES = new Set(['julia', 'nebula', 'waves']);
 
 export function createVisualizer({ c2d, cgl, getAnalyser, getAccent, getCover, getFocus }) {
@@ -547,8 +549,146 @@ vec2 P(){ return (uv - u_center) * vec2(u_res.x / u_res.y, 1.0); }
     if (mode === 'waves') drawWaves(); else run(progs[mode]);
   }
 
+  /* ================= secret mode (unlocked from the logo) ================= */
+  // Neon: the K logo as a neon sign where the cover sits. It lights up with a flicker when the mode
+  // opens; then the music sets how brightly each tube burns (0 to 100 %), the glow and the light
+  // cast around it follow the bass, and every kick throws sparks off the tubes.
+  // Geometry from the logo (60 x 60 box): the outer and inner edges of the frame, and the outline of the K.
+  const NEON_K = [[43.6, 16], [33.1, 16], [25, 26.8], [25, 16], [16, 16], [16, 44], [25, 44], [25, 38.3], [27.6, 35.2], [32.9, 44], [44, 44], [34.2, 28.1]];
+  function contour(points, step) { // closed polyline resampled every `step`, with its normals
+    const out = [];
+    for (let i = 0; i < points.length; i++) {
+      const [x0, y0] = points[i], [x1, y1] = points[(i + 1) % points.length];
+      const len = Math.hypot(x1 - x0, y1 - y0), n = Math.max(1, Math.round(len / step));
+      const nx = (y1 - y0) / len, ny = -(x1 - x0) / len;
+      for (let k = 0; k < n; k++) out.push([x0 + ((x1 - x0) * k) / n, y0 + ((y1 - y0) * k) / n, nx, ny]);
+    }
+    return out;
+  }
+  function roundedSquare(a, b, r, step) { // centre line of the frame
+    const pts = [], seg = (cx, cy, from) => { for (let k = 0; k <= 8; k++) { const t = from + (k / 8) * (Math.PI / 2); pts.push([cx + Math.cos(t) * r, cy + Math.sin(t) * r]); } };
+    seg(b - r, a + r, -Math.PI / 2); seg(b - r, b - r, 0); seg(a + r, b - r, Math.PI / 2); seg(a + r, a + r, Math.PI);
+    return contour(pts, step);
+  }
+  // exactly the outlines of the logo: the outer and inner edges of the frame, and the K
+  const NEON_TUBES = [roundedSquare(0, 60, 16, 0.35), roundedSquare(8, 52, 8, 0.35), contour(NEON_K, 0.35)];
+  const neon = { t: 0, sparks: [], prevBeat: 0, glow: 0, lit: [0, 0, 0], peak: [null, null, null], floor: [null, null, null] };
+  // ignition: a few on / off flickers, then steady
+  const IGNITE = [[0.06, 1], [0.12, 0], [0.2, 1], [0.26, 0.15], [0.42, 1], [0.48, 0.3], [0.6, 1]];
+  function neonPower(t) { let v = 0; for (const [at, p] of IGNITE) if (t >= at) v = p; return v; }
+  function drawNeon(dt) {
+    neon.t += dt;
+    const power = neonPower(neon.t);
+    const cx = focus.x * W, cy = focus.y * H;
+    const S = Math.min(W, H) * 0.5;
+    const map = (x, y) => [cx + ((x - 30) / 60) * S, cy + ((y - 30) / 60) * S];
+    const rise = Math.max(0, audio.bass - audio.bassAvg);
+    neon.glow += (Math.min(1, rise * 3 + audio.beat * 0.6) - neon.glow) * Math.min(1, dt * (rise > 0.05 ? 18 : 4));
+    const c = accent();
+    const white = `rgba(${Math.min(255, c[0] + 150)},${Math.min(255, c[1] + 150)},${Math.min(255, c[2] + 150)},${0.95 * power})`;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    // the light the sign casts on the wall around it
+    const halo = ctx.createRadialGradient(cx, cy, S * 0.2, cx, cy, S * 1.3);
+    halo.addColorStop(0, rgba(c, (0.03 + (neon.bassGlow || 0) * 0.22) * power));
+    halo.addColorStop(1, rgba(c, 0));
+    ctx.fillStyle = halo;
+    ctx.fillRect(0, 0, W, H);
+    // Tubes, drawn like a real sign: thin glass, a white-hot core, a soft glow in layers, and a
+    // small gap in each tube (the electrodes). The shape never moves: the music sets how brightly
+    // each tube burns, from off (0 %) to full (100 %), smoothly (quick to light up, slower to fade).
+    // The outer frame follows the bass, the inner frame the mids, the K the whole track; each is
+    // measured between its own recent low and high, so quiet and loud records both use the full range.
+    // The glow (its size and strength) and the light on the wall follow the bass.
+    const unit = S / 60;
+    // The neon measures the sound itself, in decibels: the shared 0..1 levels saturate on loudly
+    // mastered records (the bass then sits at 1 all the time), which leaves nothing to follow.
+    // Energy of three bands (bass, mids, whole track), each placed between its recent low and its
+    // recent high (a slowly moving window of a few dB): proportional, never all or nothing.
+    const an = getAnalyser();
+    const db = neon.db || (neon.db = new Float32Array(256));
+    if (an) an.getFloatFrequencyData(db); else db.fill(-140);
+    const energy = (from, to) => { let p = 0; for (let k = from; k < to; k++) p += Math.pow(10, Math.max(-140, db[k]) / 10); return 10 * Math.log10(p / (to - from) + 1e-14); };
+    const src = [energy(1, 6), energy(6, 48), energy(1, 180)]; // ~90-500 Hz, 500 Hz-4 kHz, all
+    for (let t = 0; t < 3; t++) {
+      const x = src[t];
+      if (neon.peak[t] == null || !isFinite(neon.peak[t])) { neon.peak[t] = x + 3; neon.floor[t] = x - 9; }
+      neon.peak[t] = Math.max(x, neon.peak[t] - dt * 1.5);   // dB per second
+      neon.floor[t] = Math.min(x, neon.floor[t] + dt * 1.2);
+      if (neon.peak[t] - neon.floor[t] < 6) neon.floor[t] = neon.peak[t] - 6; // at least 6 dB of range
+      const target = Math.min(1, Math.max(0, (x - neon.floor[t]) / (neon.peak[t] - neon.floor[t])));
+      neon.lit[t] += (target - neon.lit[t]) * Math.min(1, dt * (target > neon.lit[t] ? 16 : 6));
+    }
+    // kicks: the bass jumping above its short average (in dB) flashes the outer frame and the glow
+    neon.bassAvg = neon.bassAvg == null ? src[0] : neon.bassAvg + (src[0] - neon.bassAvg) * Math.min(1, dt * 4);
+    const kick = Math.min(1, Math.max(0, (src[0] - neon.bassAvg - 1.5) / 4));
+    neon.kick = Math.max(kick, (neon.kick || 0) - dt * 4);
+    neon.lit[0] = Math.min(1, neon.lit[0] + neon.kick * 0.3);
+    const bassTarget = Math.min(1, neon.lit[0] * 0.7 + neon.kick * 0.5);
+    neon.bassGlow = (neon.bassGlow || 0) + (bassTarget - (neon.bassGlow || 0)) * Math.min(1, dt * (bassTarget > (neon.bassGlow || 0) ? 14 : 4));
+    const bassGlow = neon.bassGlow;
+    const whiteA = (a) => `rgba(${Math.min(255, c[0] + 160)},${Math.min(255, c[1] + 160)},${Math.min(255, c[2] + 160)},${a})`;
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    NEON_TUBES.forEach((tube, ti) => {
+      const n = tube.length, gap = Math.round(n * 0.012);
+      const p = new Path2D();
+      for (let i = gap; i <= n - gap; i++) {
+        const [px, py] = map(tube[i % n][0], tube[i % n][1]);
+        i === gap ? p.moveTo(px, py) : p.lineTo(px, py);
+      }
+      const lit = neon.lit[Math.min(2, ti)] * power;
+      // the glass tube, visible even when off
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = 'rgba(255,255,255,.07)';
+      ctx.lineWidth = unit * 0.75;
+      ctx.stroke(p);
+      if (lit < 0.01) return;
+      ctx.globalCompositeOperation = 'lighter';
+      // glow: wide and faint, then tighter; its reach and strength follow the bass
+      ctx.shadowColor = rgba(c, lit);
+      ctx.shadowBlur = unit * (3 + bassGlow * 12);
+      ctx.strokeStyle = rgba(c, (0.08 + bassGlow * 0.4) * lit);
+      ctx.lineWidth = unit * (1.2 + bassGlow * 1.4);
+      ctx.stroke(p);
+      ctx.shadowBlur = unit * (1 + bassGlow * 2.5);
+      ctx.strokeStyle = rgba(c, 0.9 * lit);
+      ctx.lineWidth = unit * 0.7;
+      ctx.stroke(p);
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = whiteA(0.95 * lit);
+      ctx.lineWidth = unit * 0.28;
+      ctx.stroke(p);
+    });
+    ctx.globalCompositeOperation = 'lighter';
+    // sparks: thrown off the tubes on every kick, falling with gravity
+    if (power > 0.9 && neon.kick > 0.5 && neon.prevBeat <= 0.5) {
+      for (let k = 0; k < 36 + Math.round(audio.bass * 40); k++) {
+        const tube = NEON_TUBES[Math.floor(Math.random() * NEON_TUBES.length)], [x, y, nx, ny] = tube[Math.floor(Math.random() * tube.length)];
+        const [px, py] = map(x, y), sp = S * (0.3 + Math.random() * 0.9);
+        const a = Math.atan2(ny, nx) + (Math.random() - 0.5) * 1.4;
+        neon.sparks.push({ x: px, y: py, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - S * 0.2, life: 0.5 + Math.random() * 0.7, age: 0 });
+      }
+      if (neon.sparks.length > 400) neon.sparks.splice(0, neon.sparks.length - 400);
+    }
+    neon.prevBeat = neon.kick;
+    ctx.lineWidth = Math.max(1, unit * 0.22);
+    for (let i = neon.sparks.length - 1; i >= 0; i--) {
+      const s = neon.sparks[i];
+      s.age += dt;
+      if (s.age >= s.life) { neon.sparks.splice(i, 1); continue; }
+      const ox = s.x, oy = s.y;
+      s.vy += S * 1.6 * dt; s.vx *= Math.exp(-dt * 1.5);
+      s.x += s.vx * dt; s.y += s.vy * dt;
+      const k = 1 - s.age / s.life;
+      ctx.strokeStyle = s.age < 0.12 ? white : rgba(c, k);
+      ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(s.x, s.y); ctx.stroke();
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
   /* ================= loop ================= */
-  const DRAW = { topo: drawTopo, circle: drawCircle, spectro: drawSpectro, aurora: drawAurora, sphere: drawSphere };
+  const DRAW = { topo: drawTopo, circle: drawCircle, spectro: drawSpectro, aurora: drawAurora, sphere: drawSphere, neon: drawNeon };
   function frame(now) {
     raf = 0;
     if (!active || mode === 'cover' || document.hidden) return;
@@ -593,7 +733,8 @@ vec2 P(){ return (uv - u_center) * vec2(u_res.x / u_res.y, 1.0); }
   return {
     get mode() { return mode; },
     setMode(m) {
-      if (!VIZ_MODES.includes(m)) m = 'cover';
+      if (!ALL_MODES.includes(m)) m = 'cover';
+      if (m === SECRET_VIZ && mode !== m) { neon.t = 0; neon.sparks.length = 0; } // the sign lights up again
       mode = m;
       c2d.hidden = mode === 'cover' || GL_MODES.has(mode);
       cgl.hidden = !GL_MODES.has(mode);

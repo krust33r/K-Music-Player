@@ -247,7 +247,17 @@ body.fullscreen #win-full .ico-unfull { display: block; }
 /* ================= groups ================= */
 .group { margin-bottom: var(--xxl); }
 /* group headers stay at the top of the view while their albums scroll under them */
-.group-label { display: flex; align-items: baseline; gap: var(--m); margin-bottom: var(--xl); padding: var(--m) 0; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 4; background: linear-gradient(rgba(255,255,255,.012), rgba(255,255,255,.012)), var(--bg); } /* exactly the colour of the view: invisible until stuck */
+/* transparent (the cover glow behind the view shows through); while stuck at the top, a frosted
+   background so the cards scrolling under it stay out of the way (scroll-state container query) */
+.group-label { position: sticky; top: 0; z-index: 4; margin-bottom: var(--xl); container-type: scroll-state; }
+.group-label .gl { position: relative; display: flex; align-items: baseline; gap: var(--m); padding: var(--m) 0; border-bottom: 1px solid var(--line); }
+/* at rest the line is the width of the content; ::before carries the full-width background and line when stuck */
+.group-label .gl::before { content: ''; position: absolute; inset: 0 calc(var(--xxl) * -1) -1px; z-index: -1; transition: background-color .2s, backdrop-filter .2s; }
+/* stuck at the top: the frosted background and the line both run to the edges of the view */
+@container scroll-state(stuck: top) {
+  .group-label .gl { border-bottom-color: transparent; }
+  .group-label .gl::before { background: color-mix(in srgb, var(--bg) 78%, transparent); backdrop-filter: blur(var(--xl)) saturate(1.2); border-bottom: 1px solid var(--line); }
+}
 .group-label h3 { font: 900 32px/1 var(--display); color: var(--lime); text-transform: uppercase; letter-spacing: -.02em; }
 .group-label span { color: var(--faint); }
 
@@ -1122,10 +1132,9 @@ html.nav-vt::view-transition-new(root) { animation: vt-in .24s ease both; }
   font: var(--label); letter-spacing: .2em; text-transform: uppercase; color: var(--ink); background: var(--lime); padding: var(--xs) var(--s); border-radius: var(--xs);
   opacity: 0; transition: opacity .25s, transform .3s var(--ease); }
 .np-vizname.on { opacity: 1; transform: translate(0, -50%); }
-/* the scrolling title passes in front of the visualizers (not of the cover): dark letters cut
-   through the light of the visualizer, otherwise the faint accent text would vanish into it */
-.np.viz-on .np-marquee { z-index: 2; opacity: .55; }
-.np.viz-on .np-marquee-track { color: var(--bg); }
+/* with a visualizer, the scrolling title stays in the accent colour, as with the cover, and passes
+   behind the visualizer (below its canvas, above the blurred background) */
+.np.viz-on .np-marquee { z-index: 0; }
 /* ---- audio CD page: editions, import options and progress, name editing ---- */
 .cd-art { cursor: pointer; }
 .btn.on { border-color: var(--lime); color: var(--lime); }
@@ -1165,3 +1174,20 @@ html.nav-vt::view-transition-new(root) { animation: vt-in .24s ease both; }
 #view:has(.empty-state) { display: flex; flex-direction: column; }
 #view:has(.empty-state) > .page, #view:has(.empty-state) > .section:has(> .empty-state) { flex: 1 0 auto; display: flex; flex-direction: column; }
 .page > .empty-state, .section > .empty-state { flex: 1; align-content: center; }
+
+/* ---- easter egg: the logo turned into a record (5 quick clicks on the logo) ---- */
+.brand-logo { -webkit-app-region: no-drag; } /* clickable: the title bar around it still moves the window */
+.brand.egg-vinyl .brand-logo { display: none; }
+.brand:not(.egg-vinyl) .brand-vinyl { display: none; } /* one or the other, never both */
+.brand-vinyl { position: relative; width: var(--logo); height: var(--logo); flex: none; border-radius: 50%; cursor: grab; touch-action: none; -webkit-app-region: no-drag;
+  transform: scale(1.25); animation: pop .6s var(--spring) both;
+  box-shadow: 0 0 0 1px rgba(255,255,255,.1), 0 0 var(--s) rgba(var(--lime-rgb), calc(.25 + var(--beat) * .65)); }
+.brand-vinyl.grab { cursor: grabbing; }
+.bv-disc { position: absolute; inset: 0; border-radius: 50%; will-change: transform;
+  background: repeating-radial-gradient(circle at center, #0d0d0d 0 .6px, #1d1d1d .6px 1.2px); }
+/* the sheen stays still while the record turns under it */
+.brand-vinyl::after { content: ''; position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
+  background: conic-gradient(from 30deg, transparent 0 10%, rgba(255,255,255,.14) 15%, transparent 22% 55%, rgba(255,255,255,.1) 62%, transparent 70%); }
+.bv-label { position: absolute; inset: 31%; border-radius: 50%; background: var(--lime) center / cover; box-shadow: 0 0 0 1px rgba(var(--lime-rgb), .7); }
+/* the spindle hole: a gradient centred on the label (a 3px box placed at 50% snaps to whole pixels, off centre) */
+.bv-label::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(circle at center, var(--bg) 0 1.4px, transparent 1.9px); }

@@ -71,6 +71,7 @@ async function saveLibrary() {
 
 function isAllowed(p) {
   const n = path.resolve(p).toLowerCase();
+  if (openedFiles.has(n)) return true;
   return [...library.roots, COVERS(), PL_COVERS(), path.join(DATA(), 'cd-covers')].some((r) => n.startsWith(path.resolve(r).toLowerCase() + path.sep));
 }
 
@@ -614,11 +615,48 @@ function importVirtualizedData() {
 const gotLock = app.requestSingleInstanceLock();
 if (gotLock) importVirtualizedData();
 if (!gotLock) app.exit(0); // another window is open on the same data: it is brought to the front instead
-app.on('second-instance', () => {
+/* ---- audio files opened from Windows (default player, "Open with", double-click) ----
+   The file paths arrive on the command line: at launch, or in a second launch that hands them to
+   the open window (one launch per file when several are opened at once). A file outside the
+   library is read like the scanner does and played without being added to it; only the files
+   opened this way (and their covers) become readable through kmp://. */
+const AUDIO_EXT = new Set(['.mp3', '.flac', '.m4a', '.aac', '.ogg', '.oga', '.opus', '.wav']);
+const openedFiles = new Set();
+function audioArgs(argv, cwd = process.cwd()) {
+  return argv.slice(1)
+    .filter((a) => a && !a.startsWith('-') && AUDIO_EXT.has(path.extname(a).toLowerCase()))
+    .map((a) => path.resolve(cwd, a))
+    .filter((p) => { try { return fs.statSync(p).isFile(); } catch { return false; } });
+}
+let pendingOpen = audioArgs(process.argv);
+async function resolveOpened(paths) {
+  const byPath = new Map(library.tracks.map((t) => [t.path.toLowerCase(), t]));
+  const out = [];
+  for (const p of paths) {
+    const known = byPath.get(p.toLowerCase());
+    if (known) { out.push({ id: known.id }); continue; }
+    const [t] = await rereadFiles([p], [], COVERS());
+    if (!t || t.path !== p) continue; // unreadable
+    openedFiles.add(path.resolve(p).toLowerCase());
+    if (t.cover) openedFiles.add(path.resolve(t.cover).toLowerCase());
+    out.push({ track: t });
+  }
+  return out;
+}
+// Windows does not let an app make itself the default: this opens its settings page for this app
+// (Windows 11 shows every audio type with one 'Set default' button), or the general page otherwise
+ipcMain.handle('app:defaultApps', async () => {
+  try { await shell.openExternal('ms-settings:defaultapps?registeredAppUser=' + encodeURIComponent('K Music Player')); }
+  catch { await shell.openExternal('ms-settings:defaultapps').catch(() => {}); }
+});
+ipcMain.handle('open:take', async () => { const list = pendingOpen; pendingOpen = []; log('opened at launch', list.length); return resolveOpened(list); });
+app.on('second-instance', async (_e, argv, cwd) => {
   if (!win || win.isDestroyed()) return;
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
+  const files = audioArgs(argv, cwd);
+  if (files.length) win.webContents.send('open:files', await resolveOpened(files));
 });
 async function devHooks() {
   if (process.env.KMP_ROOT && !library.roots.includes(process.env.KMP_ROOT)) library.roots.push(process.env.KMP_ROOT);
@@ -633,6 +671,11 @@ async function devHooks() {
       // "MOVE x,y" moves the real (synthetic) mouse so :hover styles apply
       const move = /^MOVE (\d+),(\d+)$/.exec(js);
       if (move) { win.webContents.sendInputEvent({ type: 'mouseMove', x: +move[1], y: +move[2] }); await wait(1800); }
+      else if (/^CLICKS (\d+),(\d+),(\d+)$/.test(js)) { // CLICKS x,y,n: n real quick clicks
+        const [, x, y, n] = /^CLICKS (\d+),(\d+),(\d+)$/.exec(js);
+        for (let k = 0; k < +n; k++) { win.webContents.sendInputEvent({ type: 'mouseDown', x: +x, y: +y, button: 'left', clickCount: 1 }); await wait(40); win.webContents.sendInputEvent({ type: 'mouseUp', x: +x, y: +y, button: 'left', clickCount: 1 }); await wait(160); }
+        await wait(1800);
+      }
       else if (js) { await win.webContents.executeJavaScript(js).catch((err) => console.log('[step error]', err.message)); await wait(1800); }
       const img = await win.webContents.capturePage();
       await fsp.writeFile(`${process.env.KMP_SHOT}-${i++}.png`, img.toPNG());

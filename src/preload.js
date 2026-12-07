@@ -43,6 +43,12 @@ contextBridge.exposeInMainWorld('kmp', {
     onState: (cb) => ipcRenderer.on('cd:state', (_e, s) => cb(s)),
     onProgress: (cb) => ipcRenderer.on('cd:progress', (_e, p) => cb(p)),
   },
+  // audio files opened from Windows (default player, "Open with")
+  opened: {
+    take: () => ipcRenderer.invoke('open:take'),
+    onFiles: (cb) => ipcRenderer.on('open:files', (_e, list) => cb(list)),
+  },
+  defaultApps: () => ipcRenderer.invoke('app:defaultApps'),
   plays: { add: (p) => ipcRenderer.send('plays:add', p), get: () => ipcRenderer.invoke('plays:get') },
   playlist: {
     pickCover: (id) => ipcRenderer.invoke('playlist:pickCover', id),

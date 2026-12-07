@@ -115,6 +115,8 @@ Insérez un CD audio : il apparaît dans le menu, reconnu par **MusicBrainz** av
 
 Les versions suivantes s'installent toutes seules : elles vous sont proposées au lancement (désactivable dans Réglages → Mises à jour).
 
+**Lecteur par défaut** : l'installateur déclare K Music Player pour les fichiers MP3, FLAC, AAC / M4A, Ogg, Opus et WAV. Pour qu'un double-clic les ouvre dans K, allez dans Réglages → Lecteur par défaut → **Choisir K Music Player par défaut**, puis cliquez sur « Définir par défaut » dans la page de Windows qui s'ouvre. Un fichier hors de votre bibliothèque est lu sans y être ajouté.
+
 **Formats lus** : MP3, FLAC, AAC / M4A, Ogg Vorbis, Opus, WAV. Les fichiers AIFF et ALAC sont indexés, mais le moteur audio intégré ne sait généralement pas les lire (l'app passe alors au titre suivant). Le WMA n'est pas pris en charge.
 
 <br>

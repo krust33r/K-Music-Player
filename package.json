@@ -1,7 +1,7 @@
 {
   "name": "k-music-player",
   "productName": "K Music Player",
-  "version": "0.1.39",
+  "version": "0.1.44",
   "description": "Un lecteur de musique minimaliste centré sur l'esthétique et les métadonnées.",
   "main": "src/main.js",
   "scripts": {
@@ -67,7 +67,8 @@
         "en_US"
       ],
       "deleteAppDataOnUninstall": false,
-      "artifactName": "K-Music-Player-Setup-${version}.${ext}"
+      "artifactName": "K-Music-Player-Setup-${version}.${ext}",
+      "include": "scripts/installer.nsh"
     },
     "publish": [
       {
@@ -88,6 +89,23 @@
       {
         "from": "licenses",
         "to": "licenses"
+      }
+    ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "mp3",
+          "flac",
+          "m4a",
+          "aac",
+          "ogg",
+          "oga",
+          "opus",
+          "wav"
+        ],
+        "name": "KMusicPlayer.Audio",
+        "description": "Fichier audio",
+        "role": "Viewer"
       }
     ]
   }
