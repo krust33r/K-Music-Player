@@ -40,7 +40,7 @@ Albums, artistes, genres, années, morceaux, playlists. Chaque tri est découpé
 <td width="50%" valign="top">
 
 ### <img src="docs/icons/audio-waveform.svg" width="22" align="top"> En cours de lecture
-Un écran plein cadre : pochette sur vinyle, titre géant, et **8 visualiseurs audio** (topographie, spectre circulaire, spectrogramme, aurore, fractale en zoom infini, nébuleuse, sphère, ondes) qui réagissent à la musique. Flèches ↑ / ↓ pour en changer.
+Un écran plein cadre : pochette sur vinyle, titre géant, et **8 visualiseurs audio** (topographie, spectre circulaire, spectrogramme, aurore, fractale en zoom infini, nébuleuse, sphère, ondes) qui réagissent à la musique. Flèches ↑ / ↓ pour en changer. Un **égaliseur paramétrique** (6 bandes réglables sur la courbe, spectre en direct, préréglages, préampli anti-saturation) façonne le son.
 
 </td>
 </tr>
@@ -134,6 +134,7 @@ Les versions suivantes s'installent toutes seules : elles vous sont proposées a
 | <kbd>N</kbd> | Écran « en cours de lecture » |
 | <kbd>Q</kbd> | Liste de lecture (à droite) |
 | <kbd>P</kbd> | Mini-lecteur |
+| <kbd>E</kbd> | Égaliseur |
 | <kbd>Ctrl</kbd> + <kbd>F</kbd> | Rechercher |
 | <kbd>Ctrl</kbd> + <kbd>A</kbd> | Sélectionner tous les titres de la liste |
 | <kbd>F11</kbd> | Plein écran |

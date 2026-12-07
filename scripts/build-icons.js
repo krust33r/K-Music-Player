@@ -57,6 +57,7 @@ const ICONS = {
   mosaic: 'layout-grid',
   radio: 'radio',
   cd: 'disc',
+  eq: 'sliders-horizontal',
   eject: 'eject',
   import: 'hard-drive-download',
   alert: 'circle-alert',

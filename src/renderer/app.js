@@ -5,6 +5,7 @@ import { initTooltips, setTip } from './tooltip.js';
 import { openColorPicker } from './colorpicker.js';
 import { overlayScrollbar } from './scrollbar.js';
 import { createVisualizer, VIZ_MODES, SECRET_VIZ } from './visualizer.js';
+import { EQ_TYPES, EQ_PRESETS, FREQ_MIN, FREQ_MAX, GAIN_MAX, Q_MIN, Q_MAX, defaultBands, defaultEq, preampOf, isFlat, createEqNodes, responseCurve } from './eq.js';
 import { t as L, isMany, locale, getLang, setLang, LANGS, translateStatic } from './i18n.js';
 import { initPlaylists, playlists, getPlaylist, createPlaylist, renamePlaylist, deletePlaylist, setPlaylistCover, addTracks, removeTrackAt, moveTrack } from './playlists.js';
 import { applyAccent, transitionAccent, currentAccent, accentSetting, setAccentSetting, accentFromCover, brandSrc, PRESETS, DEFAULT_ACCENT } from './accent.js';
@@ -88,6 +89,7 @@ const ICON = {
   x: icon('x'),
   refresh: icon('refresh'),
   wand: icon('wand'),
+  eq: icon('eq'),
   import: icon('import'),
   eject: icon('eject'),
   plus: icon('plus'),
@@ -591,6 +593,7 @@ function render(scroll = 0, animate = scroll === 0) {
   // a playlist page keeps the "Playlists" entry lit (it is that section's own page)
   const section = route.view === 'playlist' ? 'playlists' : route.view;
   document.querySelectorAll('#nav a, .sidebar-foot a').forEach((a) => a.classList.toggle('active', a.dataset.view === section));
+  $('#eq-btn')?.classList.toggle('active', route.view === 'eq');
   $('#back').disabled = !historyStack.length;
   $('#forward').disabled = !forwardStack.length;
   onViewScroll = null;
@@ -606,7 +609,7 @@ function render(scroll = 0, animate = scroll === 0) {
   else html = ({
     albums: albumsView, artists: artistsView, genres: genresView, years: yearsView, tracks: tracksView,
     settings: settingsView, album: albumView, artist: artistView, genre: genreView,
-    playlists: playlistsView, playlist: playlistView, cd: cdView,
+    playlists: playlistsView, playlist: playlistView, cd: cdView, eq: eqView,
   }[route.view] || albumsView)(route.param);
   view.innerHTML = html;
   stagger(view, animate); // no entrance animation when coming back to a scrolled page or after an edit
@@ -2532,7 +2535,11 @@ function ensureAudioGraph() {
     viz.analyser = viz.ctx.createAnalyser();
     viz.analyser.fftSize = 512;
     viz.analyser.smoothingTimeConstant = 0.78;
-    for (const el of players) viz.ctx.createMediaElementSource(el).connect(viz.analyser);
+    // players -> equalizer -> analyser -> speakers (the visualizers show what is heard)
+    eqNodes = createEqNodes(viz.ctx);
+    eqNodes.apply(eqs);
+    for (const el of players) viz.ctx.createMediaElementSource(el).connect(eqNodes.input);
+    eqNodes.output.connect(viz.analyser);
     viz.analyser.connect(viz.ctx.destination);
     viz.analyser.minDecibels = -100; viz.analyser.maxDecibels = -30; // the starting window (see autoRange)
     viz.data = new Uint8Array(viz.analyser.frequencyBinCount);
@@ -2978,6 +2985,256 @@ function unlockSecretViz() {
   if (!npOpen()) openNP();
 }
 $('.brand-logo').addEventListener('click', eggClick);
+
+/* ================= parametric equalizer (eqs.js) =================
+   A page of its own (button in the player bar, or E): the response curve over the live
+   spectrum, one point per band. Drag a point: frequency (left / right) and gain (up / down);
+   wheel over it: width (Q); double-click: back to 0 dB. The selected band's type and exact values
+   are set under the curve. Presets, on / off, automatic preamp (no clipping). Kept in the settings. */
+let eqs = (() => { const d = defaultEq(), s = store.get('eq', null); return s && Array.isArray(s.bands) && s.bands.length === 6 ? { ...d, ...s } : d; })();
+let eqNodes = null, eqSel = 0, eqRaf = 0, eqDrag = null;
+const EQ_DB = 18; // graph range: ±18 dB
+function saveEq() { store.set('eq', eqs); eqNodes?.apply(eqs); paintEqBtn(); }
+function paintEqBtn() { $('#eq-btn')?.classList.toggle('on', !isFlat(eqs)); }
+const fmtHz = (f) => (f >= 1000 ? `${+(f / 1000).toFixed(f >= 10000 ? 1 : 2)} kHz` : `${Math.round(f)} Hz`);
+const fmtDb = (g) => `${g > 0 ? '+' : ''}${(Math.round(g * 10) / 10).toFixed(1)} dB`;
+function parseHz(s) {
+  const m = /^\s*([\d.,]+)\s*(k)?/i.exec(String(s));
+  if (!m) return null;
+  const v = parseFloat(m[1].replace(',', '.')) * (m[2] ? 1000 : 1);
+  return isFinite(v) ? Math.min(FREQ_MAX, Math.max(FREQ_MIN, v)) : null;
+}
+// the graph stays in place (it is being dragged on); only the head and the controls are redrawn
+function eqView() {
+  afterRender = () => { const p = $('#eq-panel'); if (p) { bindEqPanel(p); eqLoop(); } };
+  return `<div class="page eq-page" id="eq-panel">
+    <div class="page-head"><h1 class="page-title">${L('Égaliseur')}</h1></div>
+    <div class="eq-bar" id="eq-headbox">${eqHeadHTML()}</div>
+    <div class="eq-graph"><canvas id="eq-canvas"></canvas></div>
+    <div class="eq-controls" id="eq-controls">${eqControlsHTML()}</div>
+  </div>`;
+}
+function eqHeadHTML() {
+  return `<div class="sorter eq-presets">${Object.entries(EQ_PRESETS).map(([k, p]) => `<button data-eq-preset="${k}" class="${eqs.preset === k ? 'active' : ''}">${L(p.label)}</button>`).join('')}</div>
+    <div class="eq-bar-right">
+      <label class="toggle" title="${L('Baisse le niveau d’autant que le plus fort boost : le son ne sature jamais')}"><input type="checkbox" id="eq-auto" ${eqs.autoPreamp ? 'checked' : ''}> ${L('Préampli auto')}</label>
+      ${eqs.autoPreamp ? '' : `<input type="range" id="eq-pre" min="-18" max="6" step="0.5" value="${eqs.preamp}">`}
+      <span class="eq-pre">${fmtDb(preampOf(eqs))}</span>
+      <span class="eq-sep"></span>
+      <label class="toggle"><input type="checkbox" id="eq-on" ${eqs.enabled ? 'checked' : ''}> ${L(eqs.enabled ? 'Activé' : 'Désactivé')}</label>
+      <button class="btn small" data-eq-reset>${ICON.refresh} ${L('Réinitialiser')}</button>
+    </div>`;
+}
+function eqControlsHTML() {
+  const b = eqs.bands[eqSel], t = EQ_TYPES[b.type];
+  return `<div class="eq-tabs">${eqs.bands.map((x, i) => `<button class="eq-tab ${i === eqSel ? 'active' : ''} ${x.on ? '' : 'muted'}" data-eq-band="${i}"><span class="eq-n">${i + 1}</span><span>${fmtHz(x.freq)}</span><span class="eq-g">${EQ_TYPES[x.type].gain ? fmtDb(x.gain) : L(EQ_TYPES[x.type].label)}</span></button>`).join('')}</div>
+    <div class="eq-editor">
+      <div class="eq-ed-field eq-ed-type"><span>${L('Type de la bande {n}', { n: eqSel + 1 })}</span><div class="sorter eq-types">${Object.entries(EQ_TYPES).map(([k, x]) => `<button data-eq-type="${k}" class="${b.type === k ? 'active' : ''}">${L(x.label)}</button>`).join('')}</div></div>
+      <label class="eq-ed-field"><span>${L('Fréquence')}</span><input id="eq-freq" value="${fmtHz(b.freq)}" spellcheck="false"></label>
+      <label class="eq-ed-field ${t.gain ? '' : 'na'}"><span>${L('Gain')}</span><input id="eq-gain" value="${t.gain ? fmtDb(b.gain) : '—'}" ${t.gain ? '' : 'disabled'} spellcheck="false"></label>
+      <label class="eq-ed-field ${t.q ? '' : 'na'}"><span>${L('Largeur (Q)')}</span><input id="eq-q" value="${t.q ? b.q.toFixed(2) : '—'}" ${t.q ? '' : 'disabled'} spellcheck="false"></label>
+      <label class="toggle eq-ed-on"><input type="checkbox" id="eq-band-on" ${b.on ? 'checked' : ''}> ${L('Bande active')}</label>
+    </div>`;
+}
+const eqOpen = () => route.view === 'eq' && !!$('#eq-canvas');
+function toggleEqPage() { if (route.view === 'eq') back(); else go('eq'); }
+function refreshEqPanel() { // values changed: redraw the head and the controls (not while typing in them)
+  const p = $('#eq-panel');
+  if (!p?.querySelector('#eq-controls')) return;
+  const a = document.activeElement;
+  if (p.contains(a) && a.tagName === 'INPUT' && a.type !== 'checkbox' && a.type !== 'range') return;
+  const keep = a?.id;
+  $('#eq-headbox').innerHTML = eqHeadHTML();
+  $('#eq-controls').innerHTML = eqControlsHTML();
+  if (keep === 'eq-pre') $('#eq-pre')?.focus();
+}
+function eqChanged({ panel = true } = {}) { eqs.preset = Object.entries(EQ_PRESETS).find(([, p]) => p.gains.every((g, i) => eqs.bands[i].on && Math.abs(eqs.bands[i].gain - g) < 0.05 && eqs.bands[i].type === defaultBands()[i].type && Math.abs(eqs.bands[i].freq - defaultBands()[i].freq) < 0.5))?.[0] || 'custom'; saveEq(); if (panel) refreshEqPanel(); }
+
+/* ---- the graph ---- */
+const EQ_PAD = { l: 40, r: 16, t: 16, b: 28 };
+const eqX = (f, w) => EQ_PAD.l + (Math.log(f / FREQ_MIN) / Math.log(FREQ_MAX / FREQ_MIN)) * (w - EQ_PAD.l - EQ_PAD.r);
+const eqF = (x, w) => FREQ_MIN * Math.pow(FREQ_MAX / FREQ_MIN, Math.min(1, Math.max(0, (x - EQ_PAD.l) / (w - EQ_PAD.l - EQ_PAD.r))));
+const eqY = (db, h) => EQ_PAD.t + (1 - (db + EQ_DB) / (2 * EQ_DB)) * (h - EQ_PAD.t - EQ_PAD.b);
+const eqDbAt = (y, h) => (1 - (y - EQ_PAD.t) / (h - EQ_PAD.t - EQ_PAD.b)) * 2 * EQ_DB - EQ_DB;
+function eqPoint(b, w, h) { return { x: eqX(b.freq, w), y: eqY(EQ_TYPES[b.type].gain ? b.gain : 0, h) }; }
+let eqSpec = null;
+function drawEq() {
+  const cv = $('#eq-canvas');
+  if (!cv) return;
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (!w || !h) return;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  const g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const rgb = getComputedStyle(document.documentElement).getPropertyValue('--lime-rgb').trim() || '198,255,26';
+  const L0 = EQ_PAD.l, R0 = w - EQ_PAD.r, T0 = EQ_PAD.t, B0 = h - EQ_PAD.b;
+  // scales: frequencies under the plot, decibels on its left
+  g.font = '600 10px Inter Variable, Segoe UI, sans-serif';
+  g.fillStyle = 'rgba(255,255,255,.32)';
+  g.textAlign = 'center'; g.textBaseline = 'top';
+  for (const fq of [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]) {
+    const x = Math.round(eqX(fq, w)) + 0.5;
+    if (fq > 20 && fq < 20000) { g.strokeStyle = 'rgba(255,255,255,.05)'; g.beginPath(); g.moveTo(x, T0); g.lineTo(x, B0); g.stroke(); }
+    g.fillText(fq >= 1000 ? `${fq / 1000}k` : `${fq}`, Math.min(R0 - 8, Math.max(L0 + 8, x)), B0 + 9);
+  }
+  g.textAlign = 'right'; g.textBaseline = 'middle';
+  for (const db of [-12, -6, 0, 6, 12]) {
+    const y = Math.round(eqY(db, h)) + 0.5;
+    g.strokeStyle = db === 0 ? 'rgba(255,255,255,.16)' : 'rgba(255,255,255,.05)'; g.beginPath(); g.moveTo(L0, y); g.lineTo(R0, y); g.stroke();
+    g.fillText(db > 0 ? `+${db}` : `${db}`, L0 - 10, y);
+  }
+  g.save();
+  g.beginPath(); g.rect(L0, T0, R0 - L0, B0 - T0); g.clip();
+  // live spectrum (what is heard, after the equalizer)
+  const an = viz.analyser;
+  if (an && !audio.paused) {
+    eqSpec ||= new Float32Array(an.frequencyBinCount);
+    an.getFloatFrequencyData(eqSpec);
+    const ny = (viz.ctx?.sampleRate || 44100) / 2, lo = an.minDecibels, hi = an.maxDecibels;
+    g.beginPath(); g.moveTo(L0, B0);
+    for (let x = L0; x <= R0; x += 2) {
+      const bin = Math.min(eqSpec.length - 1, Math.max(1, Math.round((eqF(x, w) / ny) * eqSpec.length)));
+      const v = Math.min(1, Math.max(0, (eqSpec[bin] - lo) / (hi - lo)));
+      g.lineTo(x, B0 - v * (B0 - T0) * 0.9);
+    }
+    g.lineTo(R0, B0); g.closePath();
+    const grad = g.createLinearGradient(0, T0, 0, B0);
+    grad.addColorStop(0, `rgba(${rgb},.18)`); grad.addColorStop(1, `rgba(${rgb},.02)`);
+    g.fillStyle = grad; g.fill();
+  }
+  // response: the selected band on its own (faint fill), then the whole curve
+  const N = Math.max(64, Math.round((R0 - L0) / 2));
+  const xs = Array.from({ length: N }, (_, i) => L0 + (i / (N - 1)) * (R0 - L0));
+  const total = responseCurve(eqs, xs.map((x) => eqF(x, w)));
+  const clampDb = (db) => Math.max(-EQ_DB, Math.min(EQ_DB, db));
+  const sel = total.perBand?.[eqSel];
+  if (sel && eqs.enabled && eqs.bands[eqSel].on) {
+    g.beginPath(); g.moveTo(L0, eqY(0, h));
+    sel.forEach((db, i) => g.lineTo(xs[i], eqY(clampDb(db), h)));
+    g.lineTo(R0, eqY(0, h)); g.closePath();
+    g.fillStyle = `rgba(${rgb},.1)`; g.fill();
+  }
+  g.beginPath();
+  total.forEach((db, i) => (i ? g.lineTo(xs[i], eqY(clampDb(db), h)) : g.moveTo(xs[i], eqY(clampDb(db), h))));
+  g.lineWidth = 2.2; g.lineJoin = 'round';
+  g.strokeStyle = eqs.enabled ? `rgb(${rgb})` : 'rgba(255,255,255,.3)';
+  g.shadowColor = `rgba(${rgb},.6)`; g.shadowBlur = eqs.enabled ? 10 : 0;
+  g.stroke(); g.shadowBlur = 0;
+  g.restore();
+  // points (above the clip, so they are never cut at the edges)
+  g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '800 10px Inter Variable, Segoe UI, sans-serif';
+  eqs.bands.forEach((b, i) => {
+    const p = eqPoint(b, w, h), r = i === eqSel ? 10 : 8, on = b.on && eqs.enabled;
+    g.beginPath(); g.arc(p.x, p.y, r, 0, Math.PI * 2);
+    g.fillStyle = !on ? 'rgba(60,60,60,.9)' : i === eqSel ? `rgb(${rgb})` : 'rgba(20,20,20,.95)';
+    g.fill();
+    g.lineWidth = 1.5; g.strokeStyle = on ? `rgb(${rgb})` : 'rgba(255,255,255,.3)'; g.stroke();
+    g.fillStyle = i === eqSel && on ? '#0b0b0d' : on ? `rgb(${rgb})` : 'rgba(255,255,255,.5)';
+    g.fillText(String(i + 1), p.x, p.y + 0.5);
+  });
+  g.textAlign = 'start';
+}
+function eqLoop() {
+  cancelAnimationFrame(eqRaf);
+  const tick = () => { drawEq(); eqRaf = eqOpen() ? requestAnimationFrame(tick) : 0; };
+  eqRaf = requestAnimationFrame(tick);
+}
+function bindEqPanel(p) {
+  const hit = (e) => {
+    const cv = $('#eq-canvas'), r = cv.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    let best = -1, bd = 16;
+    eqs.bands.forEach((b, i) => { const q = eqPoint(b, r.width, r.height), d = Math.hypot(q.x - x, q.y - y); if (d < bd) { bd = d; best = i; } });
+    return { best, x, y, r };
+  };
+  p.addEventListener('pointerdown', (e) => {
+    if (e.target.id !== 'eq-canvas' || e.button !== 0) return;
+    const { best } = hit(e);
+    if (best < 0) return;
+    eqSel = best;
+    eqDrag = { id: e.pointerId };
+    try { e.target.setPointerCapture(e.pointerId); } catch {}
+    refreshEqPanel();
+  });
+  p.addEventListener('pointermove', (e) => {
+    const cv = $('#eq-canvas');
+    if (!cv) return;
+    if (!eqDrag) { cv.style.cursor = e.target === cv && hit(e).best >= 0 ? 'grab' : ''; return; }
+    const r = cv.getBoundingClientRect(), b = eqs.bands[eqSel];
+    b.freq = Math.round(eqF(e.clientX - r.left, r.width));
+    if (EQ_TYPES[b.type].gain) {
+      let db = Math.max(-GAIN_MAX, Math.min(GAIN_MAX, eqDbAt(e.clientY - r.top, r.height)));
+      if (Math.abs(db) < 0.4) db = 0; // snaps to 0 dB
+      b.gain = Math.round(db * 10) / 10;
+    }
+    b.on = true;
+    cv.style.cursor = 'grabbing';
+    eqChanged({ panel: false });
+    updateEqTab(eqSel);
+  });
+  const end = () => { if (!eqDrag) return; eqDrag = null; refreshEqPanel(); };
+  p.addEventListener('pointerup', end);
+  p.addEventListener('pointercancel', end);
+  p.addEventListener('wheel', (e) => {
+    if (e.target.id !== 'eq-canvas') return;
+    const { best } = hit(e);
+    const i = best >= 0 ? best : eqSel, b = eqs.bands[i];
+    if (!EQ_TYPES[b.type].q) return;
+    e.preventDefault();
+    eqSel = i;
+    b.q = Math.min(Q_MAX, Math.max(Q_MIN, Math.round(b.q * Math.exp(-e.deltaY * 0.0015) * 100) / 100));
+    eqChanged();
+  }, { passive: false });
+  p.addEventListener('dblclick', (e) => {
+    if (e.target.id !== 'eq-canvas') return;
+    const { best } = hit(e);
+    if (best < 0) return;
+    eqs.bands[best].gain = 0;
+    eqChanged();
+  });
+  p.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-eq-preset],[data-eq-band],[data-eq-type],[data-eq-reset],[data-eq-close]');
+    if (!t) return;
+    const d = t.dataset;
+    if (d.eqBand) { eqSel = +d.eqBand; return refreshEqPanel(); }
+    if (d.eqType) { eqs.bands[eqSel].type = d.eqType; eqs.bands[eqSel].on = true; return eqChanged(); }
+    if (d.eqReset != null) { eqs = { ...defaultEq(), enabled: eqs.enabled }; return eqChanged(); }
+    if (d.eqPreset) {
+      const base = defaultBands();
+      eqs.bands = base.map((b, i) => ({ ...b, gain: EQ_PRESETS[d.eqPreset].gains[i] }));
+      eqs.enabled = true;
+      return eqChanged();
+    }
+  });
+  p.addEventListener('change', (e) => {
+    const id = e.target.id, b = eqs.bands[eqSel];
+    if (id === 'eq-on') eqs.enabled = e.target.checked;
+    else if (id === 'eq-auto') eqs.autoPreamp = e.target.checked;
+    else if (id === 'eq-band-on') b.on = e.target.checked;
+    else if (id === 'eq-freq') { const v = parseHz(e.target.value); if (v) b.freq = Math.round(v); }
+    else if (id === 'eq-gain') { const v = parseFloat(String(e.target.value).replace(',', '.')); if (isFinite(v)) b.gain = Math.max(-GAIN_MAX, Math.min(GAIN_MAX, v)); }
+    else if (id === 'eq-q') { const v = parseFloat(String(e.target.value).replace(',', '.')); if (isFinite(v)) b.q = Math.max(Q_MIN, Math.min(Q_MAX, v)); }
+    else return;
+    e.target.blur?.();
+    eqChanged();
+  });
+  p.addEventListener('input', (e) => {
+    if (e.target.id !== 'eq-pre') return;
+    eqs.preamp = +e.target.value;
+    saveEq();
+    const b = p.querySelector('.eq-pre'); if (b) b.textContent = fmtDb(preampOf(eqs));
+  });
+  p.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.target.blur(); });
+}
+function updateEqTab(i) { // while dragging: only the numbers of that band and the preamp
+  const tab = $(`[data-eq-band="${i}"]`), b = eqs.bands[i];
+  if (tab) { tab.children[1].textContent = fmtHz(b.freq); tab.children[2].textContent = EQ_TYPES[b.type].gain ? fmtDb(b.gain) : L(EQ_TYPES[b.type].label); }
+  const f = $('#eq-freq'), gn = $('#eq-gain'), pre = $('.eq-pre');
+  if (f) f.value = fmtHz(b.freq);
+  if (gn && EQ_TYPES[b.type].gain) gn.value = fmtDb(b.gain);
+  if (pre) pre.textContent = fmtDb(preampOf(eqs));
+}
 
 /* ---- now playing overlay ---- */
 const npOpen = () => $('#np').classList.contains('open');
@@ -3438,6 +3695,7 @@ document.addEventListener('keydown', (e) => {
     case 'n': case 'N': return npOpen() ? closeNP() : openNP();
     case 'q': case 'Q': return setQueueOpen(!document.body.classList.contains('queue-open'));
     case 'p': case 'P': return api.mini && (miniOpen ? api.mini.close() : api.mini.open());
+    case 'e': case 'E': return toggleEqPage();
   }
 });
 
@@ -3505,6 +3763,8 @@ const bootStart = performance.now();
   initVisualizer();
   applyNav();
   applyScale();
+  $('#eq-btn')?.addEventListener('click', toggleEqPage);
+  paintEqBtn();
   if (api.cd) {
     api.cd.state().then((s) => applyCdState(s));
     api.cd.onState((s) => applyCdState(s, { announce: true }));

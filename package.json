@@ -1,7 +1,7 @@
 {
   "name": "k-music-player",
   "productName": "K Music Player",
-  "version": "0.1.44",
+  "version": "0.1.45",
   "description": "Un lecteur de musique minimaliste centré sur l'esthétique et les métadonnées.",
   "main": "src/main.js",
   "scripts": {

@@ -151,8 +151,7 @@ body.fullscreen #win-full .ico-unfull { display: block; }
 .icon-btn { width: var(--control-sm); height: var(--control-sm); display: grid; place-items: center; border-radius: var(--s); color: var(--muted); transition: color .15s, background .15s, transform .2s var(--spring); position: relative; }
 .icon-btn:hover { color: var(--text); background: var(--surface-2); }
 .icon-btn:active { transform: scale(.88); }
-.icon-btn.on { color: var(--lime); }
-.icon-btn.on::after { content: ''; position: absolute; bottom: var(--xxs); width: var(--xs); height: var(--xs); border-radius: var(--xxs); background: currentColor; box-shadow: 0 0 var(--s) var(--lime); }
+.icon-btn.on { color: var(--lime); } /* an active toggle (shuffle, repeat, queue, mini player, equalizer): the coloured pictogram is enough */
 .icon-btn:disabled { opacity: .25; pointer-events: none; }
 
 /* ================= sidebar ================= */
@@ -666,7 +665,6 @@ body.resizing * { cursor: col-resize !important; }
 .q-row.now { background: linear-gradient(90deg, rgba(var(--lime-rgb), .12), transparent 70%); } /* same fade to full transparency as the track lists */
 .q-row.now .q-t div:first-child, .q-row.now .q-n { color: var(--lime); }
 #queue-btn.on { color: var(--lime); }
-#queue-btn.on::after { display: none; } /* its pictogram already shows the state: no dot */
 /* same pictograms as the queue panel: "open" while it is hidden, "close" while it is shown */
 #queue-btn .ico-q-close, body.queue-open #queue-btn .ico-q-open { display: none; }
 body.queue-open #queue-btn .ico-q-close { display: block; }
@@ -1107,7 +1105,6 @@ html.nav-vt::view-transition-new(root) { animation: vt-in .24s ease both; }
 /* the clicked album cover grows into the cover of the album page */
 ::view-transition-group(cover) { animation-duration: .42s; animation-timing-function: cubic-bezier(.2, .8, .2, 1); }
 ::view-transition-old(cover), ::view-transition-new(cover) { animation-duration: .42s; height: 100%; object-fit: cover; }
-#mini-btn.on::after { display: none; }
 
 /* ================= audio visualizers (visualizer.js) =================
    Full-bleed under the content: they replace the cover as the focal point; towards the right
@@ -1191,3 +1188,39 @@ html.nav-vt::view-transition-new(root) { animation: vt-in .24s ease both; }
 .bv-label { position: absolute; inset: 31%; border-radius: 50%; background: var(--lime) center / cover; box-shadow: 0 0 0 1px rgba(var(--lime-rgb), .7); }
 /* the spindle hole: a gradient centred on the label (a 3px box placed at 50% snaps to whole pixels, off centre) */
 .bv-label::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(circle at center, var(--bg) 0 1.4px, transparent 1.9px); }
+
+/* ---- parametric equalizer: a page of its own (button in the player bar, or E) ---- */
+.eq-page { display: flex; flex-direction: column; gap: var(--l); }
+.eq-page .page-head { margin-bottom: 0; }
+/* toolbar: presets on the left, preamp / on-off / reset on the right, all on the same centre line */
+.eq-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--l); flex-wrap: wrap; margin-bottom: var(--s); }
+.eq-presets { display: inline-flex; }
+.eq-bar-right { display: flex; align-items: center; gap: var(--l); flex-wrap: wrap; margin-left: auto; } /* stays on the right when the bar wraps */
+.eq-bar-right .toggle { height: var(--control-sm); }
+.eq-pre { min-width: 56px; font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--muted); }
+.eq-sep { width: 1px; height: var(--l); background: var(--line-2); }
+.eq-bar input[type=range] { width: 120px; accent-color: var(--lime); }
+.eq-graph { position: relative; height: clamp(240px, 42vh, 460px); border-radius: var(--m); background: rgba(0,0,0,.35); border: 1px solid var(--line); overflow: hidden; }
+.eq-graph canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+.eq-controls { display: flex; flex-direction: column; gap: var(--m); }
+.eq-tabs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--s); }
+.eq-tab { display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto; column-gap: var(--m); row-gap: var(--xxs); align-items: center; padding: var(--m); border-radius: var(--s); border: 1px solid var(--line); background: var(--surface); text-align: left; transition: border-color .15s, background .15s; }
+.eq-tab:hover { border-color: var(--line-2); }
+.eq-tab.active { border-color: var(--lime); background: rgba(var(--lime-rgb), .08); }
+.eq-tab.muted { opacity: .45; }
+.eq-tab .eq-n { grid-row: span 2; font: 900 22px/1 var(--display); color: var(--lime); }
+.eq-tab span { font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.eq-tab .eq-g { color: var(--muted); font-weight: 500; }
+/* editor of the selected band: its type on the first line, then frequency / gain / width and the
+   on-off switch, every control bottom-aligned on the same height */
+.eq-editor { display: grid; grid-template-columns: repeat(3, 120px) 1fr auto; align-items: end; gap: var(--l) var(--l); padding: var(--l); border-radius: var(--m); background: var(--surface); border: 1px solid var(--line); }
+.eq-ed-type { grid-column: 1 / -1; }
+.eq-ed-field { display: flex; flex-direction: column; gap: var(--s); }
+.eq-ed-field > span { font: var(--label); letter-spacing: .14em; text-transform: uppercase; color: var(--faint); }
+.eq-ed-field input { width: 100%; height: calc(var(--control-sm) + 2px); padding: 0 var(--m); border-radius: var(--s); background: rgba(0,0,0,.35); border: 1px solid var(--line); outline: none; font-size: 13px; font-variant-numeric: tabular-nums; transition: .2s; }
+.eq-ed-field input:focus { border-color: var(--lime); box-shadow: 0 0 0 var(--xs) rgba(var(--lime-rgb), .12); }
+.eq-ed-field.na { opacity: .4; }
+.eq-types { display: inline-flex; justify-self: start; width: max-content; max-width: 100%; }
+.eq-ed-on { grid-column: 5; height: calc(var(--control-sm) + 2px); }
+#eq-btn.on { color: var(--lime); }
+#eq-btn.active { background: var(--surface-2); }
