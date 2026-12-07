@@ -43,6 +43,15 @@ contextBridge.exposeInMainWorld('kmp', {
     onState: (cb) => ipcRenderer.on('cd:state', (_e, s) => cb(s)),
     onProgress: (cb) => ipcRenderer.on('cd:progress', (_e, p) => cb(p)),
   },
+  radio: {
+    search: (opts) => ipcRenderer.invoke('radio:search', opts),
+    count: () => ipcRenderer.invoke('radio:count'),
+    favs: () => ipcRenderer.invoke('radio:favs'),
+    setFav: (uuid, on) => ipcRenderer.invoke('radio:setFav', uuid, on),
+    logo: (uuid) => ipcRenderer.invoke('radio:logo', uuid),
+    click: (uuid) => ipcRenderer.invoke('radio:click', uuid),
+    onTitle: (cb) => ipcRenderer.on('radio:title', (_e, t) => cb(t)),
+  },
   // audio files opened from Windows (default player, "Open with")
   opened: {
     take: () => ipcRenderer.invoke('open:take'),

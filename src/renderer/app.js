@@ -89,6 +89,8 @@ const ICON = {
   x: icon('x'),
   refresh: icon('refresh'),
   wand: icon('wand'),
+  heart: icon('heart'),
+  search: icon('search'),
   eq: icon('eq'),
   import: icon('import'),
   eject: icon('eject'),
@@ -589,7 +591,7 @@ function render(scroll = 0, animate = scroll === 0) {
   sel.ids.clear();
   sel.anchor = null;
   if (NAV_VIEWS.some(([v]) => v === route.view) && !navShown(route.view)) route = { view: NAV_VIEWS.find(([v]) => navShown(v))[0] };
-  if (['albums', 'artists', 'genres', 'years', 'tracks', 'playlists', 'settings'].includes(route.view)) store.set('route', route);
+  if (['albums', 'artists', 'genres', 'years', 'tracks', 'playlists', 'radios', 'settings'].includes(route.view)) store.set('route', route);
   // a playlist page keeps the "Playlists" entry lit (it is that section's own page)
   const section = route.view === 'playlist' ? 'playlists' : route.view;
   document.querySelectorAll('#nav a, .sidebar-foot a').forEach((a) => a.classList.toggle('active', a.dataset.view === section));
@@ -609,7 +611,7 @@ function render(scroll = 0, animate = scroll === 0) {
   else html = ({
     albums: albumsView, artists: artistsView, genres: genresView, years: yearsView, tracks: tracksView,
     settings: settingsView, album: albumView, artist: artistView, genre: genreView,
-    playlists: playlistsView, playlist: playlistView, cd: cdView, eq: eqView,
+    playlists: playlistsView, playlist: playlistView, cd: cdView, eq: eqView, radios: radiosView,
   }[route.view] || albumsView)(route.param);
   view.innerHTML = html;
   stagger(view, animate); // no entrance animation when coming back to a scrolled page or after an edit
@@ -1666,13 +1668,20 @@ function searchView() {
   const ge = genres.filter((g) => match(norm(g.name))).sort((a, b) => b.albums.length - a.albums.length).slice(0, 12);
   const pl = playlists().filter((p) => match(norm(p.name))).slice(0, 12);
   viewTracks = tr.map((t) => t.id);
-  if (!ar.length && !al.length && !tr.length && !ge.length && !pl.length) return `<div class="page">${emptyState(L('Aucun résultat'), L('Rien ne correspond à « {q} » parmi les artistes, albums, playlists, genres et titres.', { q: esc(query) }))}</div>`;
+  const radios = navShown('radios') && query.trim().length >= 2; // stations: filled in just after (online)
+  if (radios) afterRender = () => fillSearchRadios(query);
+  const none = !ar.length && !al.length && !tr.length && !ge.length && !pl.length;
+  if (none && radios) return `<div class="page" id="search-page">
+    <h1 class="page-title" style="margin-bottom:30px"><small>${L('Recherche')}</small>« ${esc(query)} »</h1>
+    <div id="search-radios" data-none="1"><p class="rd-wait">${L('Recherche parmi les radios…')}</p></div></div>`;
+  if (none) return `<div class="page">${emptyState(L('Aucun résultat'), L('Rien ne correspond à « {q} » parmi les artistes, albums, playlists, genres et titres.', { q: esc(query) }))}</div>`;
   return `<div class="page">
     <h1 class="page-title" style="margin-bottom:30px"><small>${L('Recherche')}</small>« ${esc(query)} »</h1>
     ${ar.length ? `<div class="section" style="padding:0 0 30px"><h2>${L('Artistes')}</h2><div class="grid">${ar.map(artistCard).join('')}</div></div>` : ''}
     ${al.length ? `<div class="section" style="padding:0 0 30px"><h2>${L('Albums')}</h2><div class="grid">${al.map((a) => albumCard(a)).join('')}</div></div>` : ''}
     ${pl.length ? `<div class="section" style="padding:0 0 30px"><h2>${L('Playlists')}</h2><div class="grid">${pl.map(playlistCard).join('')}</div></div>` : ''}
     ${ge.length ? `<div class="section" style="padding:0 0 30px"><h2>${L('Genres')}</h2><div class="genres">${ge.map(genreTile).join('')}</div></div>` : ''}
+    ${radios ? '<div id="search-radios"></div>' : ''}
     ${tr.length ? `<div class="section" style="padding:0"><h2>${L('Titres')}</h2>${trackRows(tr, { showArtist: 'always' })}</div>` : ''}
   </div>`;
 }
@@ -1736,7 +1745,7 @@ function setAccentLive(hex) {
    Entries of the left menu and sort options can be hidden; at least one of each stays.
    Settings is never hidden (always a way back). The view or sort on screen, when hidden,
    gives way to the first one still shown. */
-const NAV_VIEWS = [['albums', 'Albums'], ['artists', 'Artistes'], ['genres', 'Genres'], ['years', 'Années'], ['tracks', 'Morceaux'], ['playlists', 'Playlists']];
+const NAV_VIEWS = [['albums', 'Albums'], ['artists', 'Artistes'], ['genres', 'Genres'], ['years', 'Années'], ['tracks', 'Morceaux'], ['playlists', 'Playlists'], ['radios', 'Radios']];
 const SORT_KINDS = [['albums', 'Tri des albums'], ['artists', 'Tri des artistes'], ['genres', 'Tri des genres']];
 const ui = { nav: store.get('uiHiddenNav', []), sorts: store.get('uiHiddenSorts', {}), scale: store.get('uiScale', 'normal') };
 // interface size: small screens / normal / large ones (a TV): the zoom of the whole window
@@ -1931,11 +1940,13 @@ async function refreshLastfmPanel() {
   } else {
     body = `<div class="lf-user"><span class="lf"></span>${L('Connecté en tant que')} <b>${esc(s.user)}</b></div>
       <label class="toggle"><input type="checkbox" id="lf-enabled" ${s.enabled ? 'checked' : ''}> ${L('Scrobbler les morceaux écoutés')}</label>
+      <label class="toggle" style="margin-top:12px"><input type="checkbox" id="lf-radio" ${store.get('radioScrobble', true) ? 'checked' : ''}> ${L('Scrobbler aussi les titres des radios (quand la radio les annonce)')}</label>
       ${s.queued ? `<p style="margin-top:12px;color:var(--muted)">${L("{count} d'envoi.", { count: plural(s.queued, 'scrobble en attente', 'scrobbles en attente') })}</p>` : ''}
       <div class="row-btns" style="margin-top:16px"><a class="btn small" href="https://www.last.fm/user/${encodeURIComponent(s.user)}" target="_blank">${ICON.ext} ${L('Mon profil')}</a><button class="btn small" data-act="lf-disconnect">${L('Déconnecter')}</button></div>`;
   }
   el.innerHTML = `<h2>Last.fm</h2>${s.connected ? `<p>${L("Scrobbling, « en cours d'écoute » et biographies d'artistes.")}</p>` : ''}${body}`;
   $('#lf-enabled')?.addEventListener('change', async (e) => { const r = await api.lastfm.setEnabled(e.target.checked); if (r.ok) lfStatus = r.data; });
+  $('#lf-radio')?.addEventListener('change', (e) => store.set('radioScrobble', e.target.checked));
 }
 
 /* ================= audio CD (main process: cd.js) =================
@@ -2282,6 +2293,228 @@ function playOpened(list) {
   lastOpenAt = now;
 }
 
+/* ================= web radios (main process: radio.js) =================
+   The Radios page: search, genres, favourites, popular stations of the user's country. A station
+   plays like a track: live stream relayed by the main process (visualizers and equalizer work),
+   "now playing" title from the stream, logo as the cover. The menu entry can be hidden in the
+   settings (Interface); while it is hidden nothing is ever asked to the directory. */
+const RADIO_TAGS = [['', 'Pour vous'], ['rock', 'Rock'], ['metal', 'Metal'], ['jazz', 'Jazz'], ['electronic', 'Électro'], ['hip hop', 'Hip-hop'], ['classical', 'Classique'], ['lofi', 'Lo-fi'], ['news', 'Info']];
+const rd = { tag: '', q: '', favs: null, count: null, lists: new Map(), logos: new Map(), logoQueue: [], logoBusy: 0, token: 0 };
+const radioCountry = () => {
+  const region = (navigator.language || '').split('-')[1];
+  return (region || (getLang() === 'fr' ? 'FR' : 'US')).toUpperCase();
+};
+const stationOf = (uuid) => rd.favs?.find((s) => s.uuid === uuid) || [...rd.lists.values()].flat().find((s) => s.uuid === uuid) || byId.get('radio:' + uuid)?.station;
+const isFav = (uuid) => !!rd.favs?.some((s) => s.uuid === uuid);
+const radioHue = (s) => { let h = 0; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) % 360; return h; };
+const radioInitials = (n) => n.replace(/[^\p{L}\p{N} ]/gu, '').split(' ').filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '♪';
+const radioQuality = (s) => [s.codec, s.bitrate ? s.bitrate : ''].filter(Boolean).join(' ');
+const radioTags = (s) => s.tags.slice(0, 2).map((t) => t.replace(/(^|\s)\S/g, (c) => c.toUpperCase())).join(' · ') || L('Radio');
+
+function radioCard(s) {
+  const h = radioHue(s.name), logo = rd.logos.get(s.uuid);
+  const playing = current()?.id === 'radio:' + s.uuid;
+  return `<div class="card rd-card" data-radio="${esc(s.uuid)}">
+    <div class="art"><div class="rd-tile" style="background:linear-gradient(135deg,hsl(${h} 42% 26%),hsl(${(h + 50) % 360} 48% 11%))"><b>${esc(radioInitials(s.name))}</b>${logo ? `<img class="rd-logo" src="${media(logo)}" alt="" draggable="false">` : ''}${playing ? `<span class="rd-live"><i></i>${L('En direct')}</span>` : ''}</div>
+      ${radioQuality(s) ? `<span class="q-badge">${esc(radioQuality(s))}</span>` : ''}
+      <button class="rd-fav ${isFav(s.uuid) ? 'on' : ''}" data-radio-fav="${esc(s.uuid)}" title="${L(isFav(s.uuid) ? 'Retirer des favoris' : 'Ajouter aux favoris')}">${ICON.heart}</button>
+      <button class="play-fab" data-radio-play="${esc(s.uuid)}" title="${L('Écouter')}">${ICON.play}</button></div>
+    <div class="card-title" title="${esc(s.name)}">${esc(s.name)}</div>
+    <div class="card-sub">${esc(radioTags(s))}${s.country ? `<span class="dot">·</span>${esc(s.country)}` : ''}</div></div>`;
+}
+const radioSection = (title, list, more = null) => `<div class="rd-sec"><h2>${esc(title)}${more ? `<button class="rd-more" data-radio-tag="${esc(more)}">${L('Tout voir')}</button>` : ''}</h2><div class="grid">${list.map(radioCard).join('')}</div></div>`;
+
+function radiosView() {
+  afterRender = () => { loadRadios(); bindRadioSearch(); };
+  return `<div class="page rd-page">
+    <div class="page-head"><h1 class="page-title">${L('Radios')}<span class="count" id="rd-count">${rd.count ? nf.format(rd.count) : ''}</span></h1>
+      <label class="rd-search">${ICON.search}<input id="rd-q" value="${esc(rd.q)}" placeholder="${L('Rechercher une radio…')}" spellcheck="false" autocomplete="off"><button class="search-clear" id="rd-clear" type="button" title="${L('Effacer')}">${ICON.x}</button></label></div>
+    <div class="sorter rd-tags">${RADIO_TAGS.map(([k, label]) => `<button data-radio-tag="${esc(k)}" class="${!rd.q && rd.tag === k ? 'active' : ''}">${L(label)}</button>`).join('')}</div>
+    <div id="rd-body"><p class="rd-wait">${L('Chargement des radios…')}</p></div>
+  </div>`;
+}
+async function radioList(key, opts) {
+  if (rd.lists.has(key)) return rd.lists.get(key);
+  const r = await api.radio.search(opts);
+  if (!r.ok) throw new Error(r.error);
+  rd.lists.set(key, r.data);
+  return r.data;
+}
+async function loadRadios() {
+  const token = ++rd.token, cc = radioCountry();
+  const body = () => (route.view === 'radios' && token === rd.token ? $('#rd-body') : null);
+  if (rd.favs == null) rd.favs = (await api.radio.favs()) || [];
+  if (rd.count == null) api.radio.count().then((r) => { if (r.ok) { rd.count = r.data; const el = $('#rd-count'); if (el) el.textContent = nf.format(r.data); } });
+  try {
+    let html = '';
+    if (rd.q) {
+      const list = await radioList('q:' + rd.q, { name: rd.q, limit: 60 });
+      html = list.length ? radioSection(L('Résultats pour « {q} »', { q: rd.q }), list) : emptyState(L('Aucune radio'), L('Aucune radio ne correspond à « {q} ».', { q: esc(rd.q) }));
+    } else if (rd.tag) {
+      const label = RADIO_TAGS.find(([k]) => k === rd.tag)?.[1] || rd.tag;
+      html = radioSection(L(label), await radioList('t:' + rd.tag, { tag: rd.tag, limit: 60 }));
+    } else {
+      const [top, rock, jazz] = await Promise.all([
+        radioList('c:' + cc, { country: cc, limit: 15 }),
+        radioList('t5:rock', { tag: 'rock', limit: 10 }),
+        radioList('t5:jazz', { tag: 'jazz', limit: 10 }),
+      ]);
+      html = (rd.favs.length ? radioSection(L('Vos favoris'), rd.favs) : '')
+        + radioSection(L('Populaires : {country}', { country: countryName(cc) || cc }), top)
+        + radioSection(L('Rock'), rock, 'rock') + radioSection(L('Jazz'), jazz, 'jazz');
+    }
+    const el = body();
+    if (!el) return;
+    el.innerHTML = html;
+    stagger(el, true);
+    queueRadioLogos(el);
+  } catch (e) {
+    const el = body();
+    if (el) el.innerHTML = emptyState(L('Radios indisponibles'), L('Le répertoire Radio Browser ne répond pas. Vérifiez la connexion, puis réessayez.'), `<button class="btn small" data-radio-tag="${esc(rd.tag)}">${ICON.refresh} ${L('Réessayer')}</button>`);
+  }
+}
+// logos: asked a few at a time, each one only once; shown when big enough (a 16 px favicon stays out)
+function queueRadioLogos(root) {
+  root.querySelectorAll('.rd-card').forEach((c) => { const id = c.dataset.radio; if (!rd.logos.has(id) && !rd.logoQueue.includes(id)) rd.logoQueue.push(id); });
+  pumpRadioLogos();
+}
+function pumpRadioLogos() {
+  while (rd.logoBusy < 4 && rd.logoQueue.length) {
+    const id = rd.logoQueue.shift();
+    rd.logoBusy++;
+    api.radio.logo(id).then((file) => {
+      rd.logos.set(id, file || null);
+      if (file) document.querySelectorAll(`.rd-card[data-radio="${CSS.escape(id)}"] .rd-tile`).forEach(addRadioLogo(file));
+      const t = byId.get('radio:' + id);
+      if (file && t && !t.cover) { t.cover = file; t._album.cover = file; if (current() === t) updateNowPlaying(); }
+    }).finally(() => { rd.logoBusy--; pumpRadioLogos(); });
+  }
+}
+const addRadioLogo = (file) => (tile) => {
+  if (tile.querySelector('.rd-logo')) return;
+  const img = new Image();
+  img.className = 'rd-logo';
+  img.draggable = false;
+  img.onload = () => { if (img.naturalWidth >= 96 || /\.svg$/i.test(file)) { img.classList.add('loaded'); tile.appendChild(img); } };
+  img.src = media(file);
+};
+function bindRadioSearch() {
+  const input = $('#rd-q');
+  if (!input) return;
+  $('#rd-clear')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    input.value = '';
+    input.focus();
+    if (!rd.q) return;
+    rd.q = '';
+    document.querySelectorAll('.rd-tags button').forEach((b) => b.classList.toggle('active', b.dataset.radioTag === rd.tag));
+    loadRadios();
+  });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Escape' && input.value) { e.stopPropagation(); $('#rd-clear').click(); } });
+  let timer = 0;
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { rd.q = input.value.trim(); document.querySelectorAll('.rd-tags button').forEach((b) => b.classList.toggle('active', !rd.q && b.dataset.radioTag === rd.tag)); loadRadios(); }, 350);
+  });
+}
+
+/* ---- Last.fm: the titles heard on a station are scrobbled when the station names them ----
+   Last.fm rules for a track of unknown length: an artist and a title, and at least 30 s really
+   heard (pauses do not count). It is sent when the next title arrives, or when the station is left. */
+const radioLfOn = () => lfStatus.connected && lfStatus.enabled && store.get('radioScrobble', true);
+function radioScrobble(t, live) {
+  if (!live || live.sent || !live.artist || (live.heard || 0) < 30 || !radioLfOn()) return;
+  live.sent = true;
+  api.lastfm.scrobble({ title: live.title, artist: live.artist }, Math.floor(live.at / 1000)).then((res) => { if (res.ok) lfStatus = res.data; paintScrobble(); });
+}
+let radioOnAir = null; // the station playing, to send its last title when another track starts
+/* ---- the global search: matching favourites first, then the directory ---- */
+async function fillSearchRadios(q) {
+  const box = () => (query === q ? $('#search-radios') : null);
+  await new Promise((res) => setTimeout(res, 300)); // typing: only the last query goes online
+  if (!box()) return;
+  if (rd.favs == null) rd.favs = (await api.radio.favs()) || [];
+  const words = norm(q).split(/\s+/).filter(Boolean);
+  const favs = rd.favs.filter((s) => words.every((w) => norm(s.name).includes(w)));
+  let found = [];
+  try { found = await radioList('q:' + q.trim(), { name: q.trim(), limit: 20 }); } catch {}
+  const el = box();
+  if (!el) return;
+  const list = [...favs, ...found.filter((s) => !favs.some((x) => x.uuid === s.uuid))].slice(0, 10);
+  if (!list.length) {
+    if (el.dataset.none) $('#search-page').innerHTML = emptyState(L('Aucun résultat'), L('Rien ne correspond à « {q} » parmi les artistes, albums, playlists, genres, titres et radios.', { q: esc(q) }));
+    else el.remove();
+    return;
+  }
+  el.outerHTML = `<div class="section" id="search-radios" style="padding:0 0 30px"><h2>${L('Radios')}</h2><div class="grid">${list.map(radioCard).join('')}</div></div>`;
+  queueRadioLogos($('#search-radios'));
+}
+/* ---- playing a station ---- */
+function radioTrack(st) {
+  const id = 'radio:' + st.uuid;
+  let t = byId.get(id);
+  if (!t) {
+    t = { id, path: 'radio/' + st.uuid, _radio: true, station: st, title: st.name, artist: L('En direct'), albumArtist: st.name, album: st.name,
+      duration: 0, genre: st.tags.slice(0, 2), codec: st.codec || 'MP3', lossless: false, bitrate: st.bitrate || null, cover: rd.logos.get(st.uuid) || null };
+    t._album = { id: 'radio', title: st.name, artist: st.name, tracks: [t], genres: [], cover: t.cover };
+    byId.set(id, t);
+  }
+  return t;
+}
+function playRadio(uuid) {
+  const st = stationOf(uuid);
+  if (!st) return;
+  const t = radioTrack(st);
+  t.title = st.name; t.artist = L('En direct');
+  t.live = null; t.recent = [];
+  rd.retries = 0;
+  playList([t.id], 0, { queue: false });
+  api.radio.click(uuid);
+  if (!rd.logos.has(uuid)) { rd.logoQueue.unshift(uuid); pumpRadioLogos(); }
+  if (route.view === 'radios') document.querySelectorAll('.rd-card').forEach((c) => { c.querySelector('.rd-live')?.remove(); if (c.dataset.radio === uuid) c.querySelector('.rd-tile').insertAdjacentHTML('beforeend', `<span class="rd-live"><i></i>${L('En direct')}</span>`); });
+}
+// the "now playing" title sent by the station: "Artist - Title" most of the time
+api.radio?.onTitle(({ uuid, title }) => {
+  const t = byId.get('radio:' + uuid);
+  if (!t || !title) return;
+  const m = /^(.+?)\s+[-–—]\s+(.+)$/.exec(title);
+  if (t.live) { radioScrobble(t, t.live); (t.recent ||= []).unshift(t.live); }
+  t.recent = (t.recent || []).slice(0, 20);
+  t.live = { title: m ? m[2] : title, artist: m ? m[1] : '', at: Date.now() };
+  t.title = t.live.title;
+  t.artist = t.live.artist || t.station.name;
+  if (current() === t) {
+    updateNowPlaying();
+    renderQueue();
+    if (t.live.artist && radioLfOn()) api.lastfm.nowPlaying({ title: t.live.title, artist: t.live.artist });
+  }
+});
+// a live stream that drops (network, station restart): reconnect a few times instead of moving on
+function retryRadio() {
+  const t = current();
+  if (!t?._radio || (rd.retries = (rd.retries || 0) + 1) > 4) return false;
+  setTimeout(() => { if (current() === t) { audio.src = media(t.path); audio.play().catch(() => {}); } }, 1500 * rd.retries);
+  return true;
+}
+const LIVE_HTML = () => `<span class="p-live"><i></i>${L('En direct')}</span>`;
+
+document.addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-radio-fav],[data-radio-play],[data-radio-tag],.rd-card');
+  if (!el) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const d = el.dataset;
+  if (d.radioFav) {
+    const on = !isFav(d.radioFav);
+    rd.favs = await api.radio.setFav(d.radioFav, on);
+    toast(L(on ? 'Ajoutée aux favoris' : 'Retirée des favoris'));
+    if (!rd.tag && !rd.q) loadRadios(); else { el.classList.toggle('on', on); el.title = L(on ? 'Retirer des favoris' : 'Ajouter aux favoris'); }
+    return;
+  }
+  if (d.radioTag != null) { rd.tag = d.radioTag; rd.q = ''; const i = $('#rd-q'); if (i) i.value = ''; document.querySelectorAll('.rd-tags button').forEach((b) => b.classList.toggle('active', b.dataset.radioTag === rd.tag)); $('#view').scrollTop = 0; return loadRadios(); }
+  playRadio(d.radioPlay || d.radio);
+}, true);
+
 /* ================= player ================= */
 // Two audio elements: the one playing ("audio") and a standby one that preloads the next track.
 // When a track ends, the standby element, already buffered, starts at once and the two swap
@@ -2318,14 +2551,14 @@ function normalizeQueue() {
   P.queue = P.order.map((i) => P.queue[i]);
   P.order = P.queue.map((_, i) => i);
 }
-function playList(ids, startIdx = 0, { shuffle } = {}) {
+function playList(ids, startIdx = 0, { shuffle, queue = true } = {}) {
   if (!ids.length) return;
   if (shuffle != null && shuffle !== P.shuffle) setShuffle(shuffle, false);
   P.queue = [...ids];
   buildOrder(shuffle ? null : startIdx);
   if (shuffle) P.pos = 0;
   load();
-  setQueueOpen(true);
+  if (queue) setQueueOpen(true);
 }
 // queue state + position in the track, restored at the next launch (paused, same place)
 function saveSession() {
@@ -2352,6 +2585,8 @@ function preloadNext() {
 // starts the track at P.pos. opts.at: start position (s); opts.restore: launch (no Last.fm, no history)
 function load(autoplay = true, { at = 0, restore = false } = {}) {
   const t = current();
+  if (radioOnAir && radioOnAir !== t) { radioScrobble(radioOnAir, radioOnAir.live); radioOnAir = null; }
+  if (t?._radio) radioOnAir = t;
   if (!t) return;
   const sb = standby();
   if (!at && sb.dataset.id === t.id && sb.readyState >= 2) {
@@ -2370,12 +2605,13 @@ function load(autoplay = true, { at = 0, restore = false } = {}) {
   Object.assign(sc, { played: 0, last: at, done: false, start: Math.floor(Date.now() / 1000) });
   updateNowPlaying();
   renderQueue();
-  if (!restore) { api.lastfm.nowPlaying(lfTrack(t)); pushHistory(t.id); }
+  if (!restore && !t._radio) { api.lastfm.nowPlaying(lfTrack(t)); pushHistory(t.id); }
   saveSession();
   preloadNext();
 }
 function next(auto = false) {
   if (!P.queue.length) return;
+  if (current()?._radio && P.queue.length === 1) return;
   if (auto && P.repeat === 'one') { audio.currentTime = 0; audio.play(); Object.assign(sc, { played: 0, last: 0, done: false, start: Math.floor(Date.now() / 1000) }); return; }
   if (P.pos + 1 < P.order.length) P.pos++;
   else if (P.repeat !== 'off') { if (P.shuffle) buildOrder(null); P.pos = 0; }
@@ -2383,6 +2619,7 @@ function next(auto = false) {
   load();
 }
 function prev() {
+  if (current()?._radio) return;
   if (audio.currentTime > 3 || P.pos <= 0) { audio.currentTime = 0; return; }
   P.pos--;
   load();
@@ -2469,10 +2706,11 @@ const lfTrack = (t) => ({ title: t.title, artist: t.artist, album: t.album, albu
 
 onAudio('play', () => { document.body.classList.add('is-playing'); document.body.classList.remove('paused'); navigator.mediaSession.playbackState = 'playing'; setTip($('#play'), L('Pause (Espace)')); miniSync(); });
 onAudio('pause', () => { document.body.classList.remove('is-playing'); document.body.classList.add('paused'); navigator.mediaSession.playbackState = 'paused'; setTip($('#play'), L('Lecture (Espace)')); saveSession(); miniSync(); });
-onAudio('ended', () => next(true));
+onAudio('ended', () => { if (!retryRadio()) next(true); });
 onAudio('error', () => {
   const t = current();
   if (!t || !audio.src) return;
+  if (t._radio) { if (!retryRadio()) toast(L('La radio ne répond pas : {name}', { name: t.station.name })); return; }
   toast(L('Lecture impossible : {title} ({codec})', { title: t.title, codec: codecName(t) }));
   setTimeout(() => next(true), 600);
 });
@@ -2480,6 +2718,12 @@ let lastSave = 0;
 onAudio('timeupdate', () => {
   const t = current();
   if (!t) return;
+  if (t._radio) { // live: no position; the time heard counts for the scrobble of the current title
+    rd.retries = 0;
+    if (!$('#t-cur .p-live')) $('#t-cur').innerHTML = LIVE_HTML();
+    if (t.live) { const d = audio.currentTime - (t.live.pos ?? audio.currentTime); if (d > 0 && d < 2) t.live.heard = (t.live.heard || 0) + d; t.live.pos = audio.currentTime; }
+    return;
+  }
   const d = audio.currentTime - sc.last;
   if (d > 0 && d < 2) sc.played += d;
   sc.last = audio.currentTime;
@@ -2510,6 +2754,7 @@ window.addEventListener('beforeunload', saveSession);
 let showRemaining = store.get('timeRemaining', false);
 function paintDur(at = audio.currentTime) {
   const t = current();
+  if (t?._radio) { $('#t-dur').textContent = ''; return; }
   const dur = (isFinite(audio.duration) && audio.duration) || t?.duration || 0;
   $('#t-dur').textContent = showRemaining ? `-${fmtTime(Math.max(0, dur - (at || 0)))}` : fmtTime(dur);
 }
@@ -2602,6 +2847,8 @@ function updateNowPlaying() {
   $('#p-sub').innerHTML = `<a data-artist="${esc(t.albumArtist)}">${esc(t.artist)}</a> — <a data-album="${t._album.id}">${esc(t.album)}</a>`;
   $('#p-cover').style.backgroundImage = t.cover ? `url('${thumb(t.cover)}')` : '';
   $('#p-quality').innerHTML = fmtBadge(t);
+  document.body.classList.toggle('live', !!t._radio);
+  if (t._radio) { $('#t-cur').innerHTML = LIVE_HTML(); paintProgress(1); }
   paintDur();
   const amb = $('#ambient');
   amb.classList.toggle('on', !!t.cover);
@@ -2711,6 +2958,7 @@ function renderQueue() {
   const head = $('#q-head'), list = $('#q-list');
   const t = current();
   if (!t || !P.queue.length) { head.innerHTML = ''; list.innerHTML = ''; return; }
+  if (t._radio) return renderRadioQueue(t, head, list);
   const tracks = P.queue.map((id) => byId.get(id));
   const album = tracks.every((x) => x._album === tracks[0]._album) ? tracks[0]._album : null;
   const curIdx = P.order[P.pos];
@@ -2766,6 +3014,33 @@ function renderQueue() {
   }
   list.innerHTML = html;
   list.querySelector('.q-row.now')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  list.refreshFade?.();
+}
+
+// queue panel of a station: its card, what is on air now, then the titles it played before
+function renderRadioQueue(t, head, list) {
+  const st = t.station;
+  const clock = new Intl.DateTimeFormat(locale(), { hour: '2-digit', minute: '2-digit' });
+  head.innerHTML = `
+    <div class="q-top">
+      <div class="q-count q-live"><span class="p-live"><i></i>${L('En direct')}</span></div>
+      <div class="sorter q-tabs"><button class="active">${L('À l’antenne')}</button></div>
+    </div>
+    <div class="q-album">
+      ${t.cover ? `<img src="${thumb(t.cover)}" alt="" data-album="radio">` : '<span class="mini"></span>'}
+      <div class="t">
+        <h3 data-album="radio">${esc(st.name)}</h3>
+        <div class="a">${esc(radioTags(st))}</div>
+        <div class="m">${[radioQuality(st), st.country ? countryName(st.country) || st.country : null].filter(Boolean).join(' / ')}</div>
+      </div>
+    </div>`;
+  const row = (x, now) => `<div class="q-row ${now ? 'now' : 'past'} q-radio">
+      <div class="q-n"><span class="num">${now ? eq : ''}</span></div>
+      <div class="q-t"><div>${esc(x.title)}</div>${x.artist ? `<div>${esc(x.artist)}</div>` : ''}</div>
+      <div class="q-end"><span class="q-d">${now ? L('En direct') : clock.format(x.at)}</span></div></div>`;
+  const now = t.live || { title: st.name, artist: L('Titre en cours inconnu') };
+  list.innerHTML = row(now, true)
+    + (t.recent?.length ? `<div class="q-disc">${L('Diffusés avant')}</div>` + t.recent.map((x) => row(x, false)).join('') : '');
   list.refreshFade?.();
 }
 
@@ -3384,6 +3659,7 @@ document.addEventListener('click', async (e) => {
   if (d.view) { go(d.view); return; }
   if (d.act) return action(d.act, el);
   if (d.album === 'cd') return go('cd');
+  if (d.album === 'radio') return go('radios');
   if (d.album) { navSource = el.closest('.card')?.querySelector('.art') || null; return go('album', d.album); }
   if (d.artist) return artistByName.has(d.artist) ? go('artist', d.artist) : null;
   if (d.genre) return go('genre', d.genre);
@@ -3639,8 +3915,8 @@ function bindBar(el, onMove, onEnd) {
     el.addEventListener('pointerup', up);
   });
 }
-bindBar($('#seek'), (r) => { dragging = true; paintProgress(r); $('#t-cur').textContent = fmtTime(r * (audio.duration || 0)); paintDur(r * (audio.duration || 0)); },
-  (r) => { dragging = false; if (audio.duration) audio.currentTime = r * audio.duration; });
+bindBar($('#seek'), (r) => { if (current()?._radio) return; dragging = true; paintProgress(r); $('#t-cur').textContent = fmtTime(r * (audio.duration || 0)); paintDur(r * (audio.duration || 0)); },
+  (r) => { if (current()?._radio) return; dragging = false; if (audio.duration) audio.currentTime = r * audio.duration; });
 let volume = store.get('volume', 0.8);
 let muted = false;
 // flash: briefly show the percentage bubble (wheel, keyboard, mute) — hover and drag show it via CSS

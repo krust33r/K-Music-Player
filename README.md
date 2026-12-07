@@ -80,6 +80,14 @@ Insérez un CD audio : il apparaît dans le menu, reconnu par **MusicBrainz** av
 
 </td>
 </tr>
+<tr>
+<td colspan="2" valign="top">
+
+### <img src="docs/icons/radio.svg" width="22" align="top"> Des milliers de radios
+Plus de 60 000 webradios du répertoire ouvert [Radio Browser](https://www.radio-browser.info) : recherche, genres, radios populaires de votre pays, favoris, logos. Le titre diffusé s'affiche en direct (et peut être scrobblé sur Last.fm), les visualiseurs et l'égaliseur fonctionnent comme avec vos fichiers. Le menu Radios se masque dans Réglages → Interface.
+
+</td>
+</tr>
 </table>
 
 <br>
@@ -156,6 +164,7 @@ L'app ne contacte Internet que pour ce qui suit :
 | MusicBrainz, Deezer | page d'un artiste, photos des artistes, correcteur, pochette du statut Discord | nom de l'artiste, titres de ses albums |
 | MusicBrainz, Cover Art Archive | CD inséré | l'identifiant du disque (calculé à partir de la durée des pistes) |
 | AccurateRip | import d'un CD | l'identifiant du disque, pour comparer la copie |
+| Radio Browser, sites des radios | page Radios, recherche (si le menu Radios est affiché), écoute d'une radio | votre recherche ; le flux et le logo sont demandés à la radio elle-même |
 | Apple Music, Cover Art Archive | correcteur de tags, pochettes | nom de l'artiste et de l'album |
 | Last.fm | si vous connectez votre compte | les titres écoutés (scrobbling) |
 | Discord | si Discord est ouvert sur l'ordinateur (désactivable) | le titre en cours, en local, à l'application Discord |

@@ -10,6 +10,7 @@ const { DiscordPresence } = require('./discord');
 const { ArtistInfo } = require('./artistinfo');
 const { initUpdater } = require('./updater');
 const { CdManager } = require('./cd');
+const { Radio } = require('./radio');
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'kmp', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } },
@@ -72,7 +73,7 @@ async function saveLibrary() {
 function isAllowed(p) {
   const n = path.resolve(p).toLowerCase();
   if (openedFiles.has(n)) return true;
-  return [...library.roots, COVERS(), PL_COVERS(), path.join(DATA(), 'cd-covers')].some((r) => n.startsWith(path.resolve(r).toLowerCase() + path.sep));
+  return [...library.roots, COVERS(), PL_COVERS(), path.join(DATA(), 'cd-covers'), path.join(DATA(), 'radio-logos')].some((r) => n.startsWith(path.resolve(r).toLowerCase() + path.sep));
 }
 
 const MIME = {
@@ -131,6 +132,7 @@ function registerMediaProtocol() {
     const url = new URL(req.url);
     let file = decodeURIComponent(url.pathname.slice(1));
     if (url.host === 'media' && cd?.isCdPath(file)) return cd.stream(file, req.headers.get('range'));
+    if (url.host === 'media' && file.startsWith('radio/')) return radio?.isRadioPath(file) ? radio.stream(file) : new Response('Not found', { status: 404 });
     if (!isAllowed(file)) return new Response('Forbidden', { status: 403 });
     if (url.host === 'thumb') {
       try { file = await thumbnail(file); } catch { /* fall back to the original image */ }
@@ -539,6 +541,17 @@ ipcMain.handle('lastfm:setEnabled', lf((v) => lastfm.setEnabled(v)));
 ipcMain.handle('lastfm:nowPlaying', lf((t) => lastfm.nowPlaying(t)));
 ipcMain.handle('lastfm:scrobble', lf((t, ts) => lastfm.scrobble(t, ts)));
 ipcMain.handle('lastfm:artistInfo', lf((name) => lastfm.artistInfo(name)));
+
+/* ---- web radios (radio.js): Radio Browser directory, favourites, logos, live streams ----
+   Created on first use only: with the Radios menu hidden, nothing is ever requested. */
+let radio = null;
+const useRadio = () => (radio ||= new Radio({ dataDir: DATA(), version: app.getVersion(), log, onTitle: (t) => win?.webContents.send('radio:title', t) }));
+ipcMain.handle('radio:search', ok((opts) => useRadio().search(opts || {})));
+ipcMain.handle('radio:count', ok(() => useRadio().count()));
+ipcMain.handle('radio:favs', () => useRadio().favs);
+ipcMain.handle('radio:setFav', (_e, uuid, on) => useRadio().setFavorite(String(uuid), !!on));
+ipcMain.handle('radio:logo', async (_e, uuid) => { try { return await useRadio().logo(String(uuid)); } catch { return null; } });
+ipcMain.handle('radio:click', (_e, uuid) => useRadio().click(String(uuid)));
 
 /* ---- audio CDs (cd.js): playback, identification, secure rip with cyanrip ---- */
 let cd = null;
