@@ -6,15 +6,17 @@ const path = require('path');
 const crypto = require('crypto');
 const { File, Picture, PictureType, ByteVector } = require('node-taglib-sharp');
 
-const UA = 'KMusicPlayer/0.1 (desktop music player)';
+const { UA } = require('./useragent');
 const TIMEOUT = 12000;
 
-async function getJson(url, headers = {}, retries = 2) {
+async function getJson(url, headers = {}, attempt = 0) {
   const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json', ...headers }, signal: AbortSignal.timeout(TIMEOUT) });
-  // MusicBrainz allows ~1 request/second and answers 503 when exceeded: wait and retry
-  if ((res.status === 503 || res.status === 429) && retries > 0) {
-    await new Promise((r) => setTimeout(r, 1500));
-    return getJson(url, headers, retries - 1);
+  // MusicBrainz allows ~1 request/second and answers 503 when exceeded (or when it is busy):
+  // wait as long as it asks (Retry-After), or longer at each attempt, then try again
+  if ((res.status === 503 || res.status === 429) && attempt < 3) {
+    const asked = parseInt(res.headers.get('retry-after') || '', 10);
+    await new Promise((r) => setTimeout(r, Math.min(8000, (asked > 0 ? asked * 1000 : 0) || 1500 * (attempt + 1))));
+    return getJson(url, headers, attempt + 1);
   }
   if (!res.ok) throw new Error(`${new URL(url).host}: HTTP ${res.status}`);
   return res.json();
@@ -65,7 +67,9 @@ async function searchItunes(artist, album) {
 
 async function searchDeezer(artist, album) {
   const q = artist ? `artist:"${artist}" album:"${album}"` : album;
-  const data = await getJson(`https://api.deezer.com/search/album?q=${encodeURIComponent(q)}&limit=10`);
+  let data = await getJson(`https://api.deezer.com/search/album?q=${encodeURIComponent(q)}&limit=10`);
+  // the precise search misses some albums that the plain one finds (e.g. Anaal Nathrakh, Vanitas)
+  if (!data.data?.length && artist) data = await getJson(`https://api.deezer.com/search/album?q=${encodeURIComponent(`${artist} ${album}`)}&limit=10`);
   return (data.data || []).map((r) => ({
     source: 'deezer',
     id: String(r.id),

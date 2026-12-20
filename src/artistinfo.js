@@ -9,7 +9,7 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 
-const UA = 'KMusicPlayer/0.1 (desktop music player)';
+const { UA } = require('./useragent');
 const TIMEOUT = 15000;
 const TTL = 30 * 24 * 3600e3, RETRY = 24 * 3600e3;
 const MB = 'https://musicbrainz.org/ws/2';
@@ -33,8 +33,14 @@ function close(a, b) {
 }
 const yearOf = (d) => (d ? parseInt(String(d).slice(0, 4), 10) || null : null);
 
-async function getJson(url) {
+async function getJson(url, attempt = 0) {
   const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.timeout(TIMEOUT) });
+  // busy (503) or too fast (429): wait as long as asked, or longer at each attempt
+  if ((res.status === 503 || res.status === 429) && attempt < 2) {
+    const asked = parseInt(res.headers.get('retry-after') || '', 10);
+    await new Promise((r) => setTimeout(r, Math.min(8000, (asked > 0 ? asked * 1000 : 0) || 2000 * (attempt + 1))));
+    return getJson(url, attempt + 1);
+  }
   if (!res.ok) { const e = new Error(`${new URL(url).host}: HTTP ${res.status}`); e.status = res.status; throw e; }
   return res.json();
 }

@@ -11,7 +11,7 @@ const { execFile, spawn } = require('child_process');
 const { Readable } = require('stream');
 const tagfix = require('./tagfix');
 
-const UA = 'KMusicPlayer/0.1 (desktop music player)';
+const { UA } = require('./useragent');
 const SECTOR = 2352;
 const WAV_HEADER = 44;
 

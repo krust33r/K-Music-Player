@@ -14,6 +14,7 @@ const fsp = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
 const { Readable } = require('stream');
+const { UA } = require('./useragent');
 
 const TIMEOUT = 12000;
 const CACHE_MS = 10 * 60e3;
@@ -29,7 +30,7 @@ function cleanName(n) {
 class Radio {
   constructor({ dataDir, version, log, onTitle }) {
     this.dir = dataDir;
-    this.ua = `KMusicPlayer/${version || '1'}`;
+    this.ua = UA;
     this.log = log || (() => {});
     this.onTitle = onTitle || (() => {});
     this.logosDir = path.join(dataDir, 'radio-logos');
