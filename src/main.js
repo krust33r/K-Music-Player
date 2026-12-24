@@ -191,7 +191,7 @@ function createWindow() {
       sandbox: true,
     },
   });
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => (process.env.KMP_SHOT && !app.isPackaged ? win.showInactive() : win.show())); // test captures never take the keyboard
   // Windows: mouse side buttons arrive as app commands
   // window state for the custom title bar buttons
   const sendState = () => win.webContents.send('win:state', { maximized: win.isMaximized(), fullscreen: win.isFullScreen() });

@@ -100,9 +100,8 @@
 
   <section id="np" class="np" aria-hidden="true">
     <div class="np-bg"></div>
-    <!-- audio visualizers (visualizer.js): 2D and WebGL drawing surfaces, under the content -->
-    <canvas class="np-viz" id="np-viz2d" hidden></canvas>
-    <canvas class="np-viz" id="np-vizgl" hidden></canvas>
+    <!-- audio visualizers (visualizer.js): WebGL drawing surface, under the content -->
+    <canvas class="np-viz" id="np-vizgl"></canvas>
     <div class="np-vizsel" id="np-vizsel">
       <button class="np-vizbtn" id="viz-prev" title="Visualiseur précédent (↑)" data-i18n-title="Visualiseur précédent (↑)"><i data-icon="up"></i></button>
       <span class="np-vizn" id="viz-n">01</span>
@@ -115,7 +114,7 @@
     <div class="np-inner">
       <div class="np-art">
         <div class="vinyl"><div class="vinyl-disc"><div class="vinyl-label" id="np-vinyl-label"></div></div></div>
-        <img id="np-cover" alt="" title="Cliquer pour fermer" data-i18n-title="Cliquer pour fermer" />
+        <div class="np-sleeve"><div class="np-lean"><img id="np-cover" alt="" title="Cliquer pour fermer" data-i18n-title="Cliquer pour fermer" /><img class="np-blank" data-brand="sigle" alt="" draggable="false"><i class="np-gloss"></i></div></div>
       </div>
       <div class="np-info scroll-fade" id="np-info"></div>
     </div>

@@ -686,11 +686,23 @@ body.np-open .np-dragbar { display: block; }
 .np-marquee-track span { padding-right: .6em; }
 @keyframes marquee { to { transform: translateX(-50%); } }
 .np-inner { position: relative; z-index: 2; height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) minmax(380px, .95fr); gap: calc(var(--xxl) * 2); align-items: center; padding: calc(var(--xxl) * 3) calc(var(--xxl) * 2) calc(var(--xxl) * 2); }
-.np-art { position: relative; display: flex; justify-content: flex-end; align-items: center; }
-.np-art img { position: relative; z-index: 2; width: min(100%, 58vh); aspect-ratio: 1; object-fit: cover; border-radius: var(--l); box-shadow: 0 calc(var(--xxl) * 1.5) calc(var(--xxl) * 3) calc(var(--xxl) * -1) rgba(0,0,0,.95), 0 0 0 1px rgba(255,255,255,.06); background: var(--panel); cursor: zoom-out; }
-.np.open .np-art img { animation: pop .8s .15s var(--spring) both; }
-.vinyl { position: absolute; z-index: 1; right: 0; width: min(100%, 58vh); aspect-ratio: 1; transform: translateX(0) scale(.94); transition: transform 1s .25s var(--ease); }
-.np.open .vinyl { transform: translateX(36%) scale(.94); }
+/* The sleeve and its record. With enough room on the left, the sleeve steps aside so that the record
+   shows its label and stops before the text. */
+.np-art { position: relative; display: flex; justify-content: flex-end; align-items: center; container-type: inline-size; }
+.np-sleeve, .vinyl { --side: min(100cqw, 58vh); width: var(--side); aspect-ratio: 1; translate: calc(-1 * clamp(0px, var(--side) * .38 - var(--xxl), 100cqw - var(--side))) 0; }
+.np.viz-on .np-sleeve { translate: none; } /* the other visualizers keep their centre */
+.np-sleeve { position: relative; z-index: 2; }
+.np.open .np-sleeve { animation: pop .8s .15s var(--spring) both; }
+/* leans slowly, with the record (visualizer.js); a reflection slides over it as it moves */
+.np-lean { position: absolute; inset: 0; overflow: hidden; border-radius: var(--l); background: var(--panel); box-shadow: 0 calc(var(--xxl) * 1.5) calc(var(--xxl) * 3) calc(var(--xxl) * -1) rgba(0,0,0,.95), 0 0 0 1px rgba(255,255,255,.06); will-change: transform; }
+.np-lean #np-cover { display: block; width: 100%; height: 100%; object-fit: cover; cursor: zoom-out; }
+.np-blank { position: absolute; inset: 0; margin: auto; width: 62%; opacity: .35; pointer-events: none; }
+.np-lean:not(.bare) .np-blank { display: none; } /* a sleeve without a cover carries the K, as in the lists */
+.np-gloss { position: absolute; inset: -20% -60%; pointer-events: none; will-change: transform; background: linear-gradient(112deg, transparent 38%, rgba(255,255,255,.05) 45%, rgba(255,255,255,.15) 50%, rgba(255,255,255,.04) 56%, transparent 64%); }
+/* without WebGL: a plain record, in the page */
+.np:not(.no-gl) .vinyl { display: none; }
+.vinyl { position: absolute; z-index: 1; right: 0; transform: translateX(0) scale(.94); transition: transform 1s .25s var(--ease); }
+.np.open .vinyl { transform: translateX(40%) scale(.94); }
 .vinyl-disc { position: absolute; inset: 0; border-radius: 50%; background: repeating-radial-gradient(circle, #141414 0 1.5px, #0a0a0a 1.5px 3.5px); box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); /* no drop shadow: it would turn with the record */ animation: spin 1.9s linear infinite; animation-play-state: paused; }
 body.is-playing .vinyl-disc { animation-play-state: running; }
 .vinyl-disc::before { content: ''; position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(from 20deg, transparent 0 8%, rgba(255,255,255,.09) 13%, transparent 19% 58%, rgba(255,255,255,.07) 63%, transparent 69%); }
@@ -704,6 +716,7 @@ body.is-playing .vinyl-disc { animation-play-state: running; }
 .np-meta { margin-top: var(--l); }
 .np-meta .by { margin-top: 0; }
 .np-info .alb { font-size: 12.5px; color: rgba(255,255,255,.55); margin-top: var(--xs); letter-spacing: .03em; }
+.np-info .by, .np-info .alb { text-shadow: 0 0 3px rgba(0,0,0,.55), 0 0 14px rgba(0,0,0,.6); } /* small lines: readable over the brightest visualizers */
 /* spec strip: big audio figures separated by hairlines, like a hi-fi label */
 /* key figures: one soft accent-tinted block (no rules), the figures spaced apart, the format in accent */
 .specs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, auto); justify-content: start; gap: var(--xxl); margin-top: var(--xxl); padding: var(--xl); border-radius: var(--l); position: relative;
@@ -1110,8 +1123,9 @@ html.nav-vt::view-transition-new(root) { animation: vt-in .24s ease both; }
    Full-bleed under the content: they replace the cover as the focal point; towards the right
    they fade down so the text stays readable. */
 .np-viz { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none;
-  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 40%, rgba(0,0,0,.35) 52%, transparent 64%); } /* fully transparent under the text */
-.np-viz[hidden] { display: none; }
+  /* one long slope: full on the left, already soft where the text starts, gone at the right edge */
+  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 34%, rgba(0,0,0,.92) 42%, rgba(0,0,0,.68) 48.5%, rgba(0,0,0,.44) 54.5%, rgba(0,0,0,.29) 62%, rgba(0,0,0,.17) 71%, rgba(0,0,0,.08) 82%, rgba(0,0,0,.025) 92%, transparent 100%); }
+.np:not(.viz-on) .np-viz { z-index: 2; -webkit-mask-image: none; } /* the record: solid, above the big K, just under the sleeve */
 .np.viz-on .np-art { visibility: hidden; } /* kept in the layout: the visualizer centres on it */
 .np.viz-on .np-sigle { display: none; }
 /* selector: up / down arrows on the left, the number in between */
@@ -1171,23 +1185,6 @@ html.nav-vt::view-transition-new(root) { animation: vt-in .24s ease both; }
 #view:has(.empty-state) { display: flex; flex-direction: column; }
 #view:has(.empty-state) > .page, #view:has(.empty-state) > .section:has(> .empty-state) { flex: 1 0 auto; display: flex; flex-direction: column; }
 .page > .empty-state, .section > .empty-state { flex: 1; align-content: center; }
-
-/* ---- easter egg: the logo turned into a record (5 quick clicks on the logo) ---- */
-.brand-logo { -webkit-app-region: no-drag; } /* clickable: the title bar around it still moves the window */
-.brand.egg-vinyl .brand-logo { display: none; }
-.brand:not(.egg-vinyl) .brand-vinyl { display: none; } /* one or the other, never both */
-.brand-vinyl { position: relative; width: var(--logo); height: var(--logo); flex: none; border-radius: 50%; cursor: grab; touch-action: none; -webkit-app-region: no-drag;
-  transform: scale(1.25); animation: pop .6s var(--spring) both;
-  box-shadow: 0 0 0 1px rgba(255,255,255,.1), 0 0 var(--s) rgba(var(--lime-rgb), calc(.25 + var(--beat) * .65)); }
-.brand-vinyl.grab { cursor: grabbing; }
-.bv-disc { position: absolute; inset: 0; border-radius: 50%; will-change: transform;
-  background: repeating-radial-gradient(circle at center, #0d0d0d 0 .6px, #1d1d1d .6px 1.2px); }
-/* the sheen stays still while the record turns under it */
-.brand-vinyl::after { content: ''; position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
-  background: conic-gradient(from 30deg, transparent 0 10%, rgba(255,255,255,.14) 15%, transparent 22% 55%, rgba(255,255,255,.1) 62%, transparent 70%); }
-.bv-label { position: absolute; inset: 31%; border-radius: 50%; background: var(--lime) center / cover; box-shadow: 0 0 0 1px rgba(var(--lime-rgb), .7); }
-/* the spindle hole: a gradient centred on the label (a 3px box placed at 50% snaps to whole pixels, off centre) */
-.bv-label::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(circle at center, var(--bg) 0 1.4px, transparent 1.9px); }
 
 /* ---- parametric equalizer: a page of its own (button in the player bar, or E) ---- */
 .eq-page { display: flex; flex-direction: column; gap: var(--l); }

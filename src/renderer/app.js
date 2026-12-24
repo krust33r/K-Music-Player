@@ -4,7 +4,7 @@ import { openFixer } from './fixer.js';
 import { initTooltips, setTip } from './tooltip.js';
 import { openColorPicker } from './colorpicker.js';
 import { overlayScrollbar } from './scrollbar.js';
-import { createVisualizer, VIZ_MODES, SECRET_VIZ } from './visualizer.js';
+import { createVisualizer, VIZ_MODES } from './visualizer.js';
 import { EQ_TYPES, EQ_PRESETS, FREQ_MIN, FREQ_MAX, GAIN_MAX, Q_MIN, Q_MAX, defaultBands, defaultEq, preampOf, isFlat, createEqNodes, responseCurve } from './eq.js';
 import { t as L, isMany, locale, getLang, setLang, LANGS, translateStatic } from './i18n.js';
 import { initPlaylists, playlists, getPlaylist, createPlaylist, renamePlaylist, deletePlaylist, setPlaylistCover, addTracks, removeTrackAt, moveTrack } from './playlists.js';
@@ -2914,7 +2914,7 @@ function vizLoop() {
   if (Math.abs(beat - viz.lastBeat) > 0.015 || (beat === 0 && viz.lastBeat !== 0)) {
     viz.lastBeat = beat;
     const v = beat.toFixed(3);
-    viz.logo ||= $('.brand'); // the logo and, once unlocked, the record
+    viz.logo ||= $('.brand-logo');
     viz.logo?.style.setProperty('--beat', v);
     viz.play ||= $('#play');
     viz.play?.style.setProperty('--beat', v); // its glow follows the music too
@@ -2940,7 +2940,6 @@ function updateNowPlaying() {
   document.title = `${t.title} — ${t.artist}`;
   if ('mediaSession' in navigator) setMediaSession(t);
   autoAccent(t);
-  if (egg.vinyl) paintVinylLabel();
   markPlaying();
   if ($('#np').classList.contains('open')) renderNP();
   miniSync();
@@ -3170,13 +3169,14 @@ function initMini() {
 }
 
 /* ---- audio visualizers of the now-playing view (visualizer.js) ----
-   Up / down arrows on the left (or the keyboard arrows) go through the cover and 8 visualizers. */
-const VIZ_NAMES = { cover: 'Pochette', topo: 'Topographie', circle: 'Spectre circulaire', spectro: 'Spectrogramme', aurora: 'Aurore', julia: 'Fractale', nebula: 'Nébuleuse', sphere: 'Sphère', waves: 'Ondes', neon: 'Néon' };
+   Up / down arrows on the left (or the keyboard arrows) go through the cover and 11 visualizers. */
+const VIZ_NAMES = { cover: 'Pochette', topo: 'Topographie', circle: 'Spectre circulaire', spectro: 'Spectrogramme', aurora: 'Aurore', julia: 'Fractale', nebula: 'Nébuleuse', sphere: 'Sphère', waves: 'Ondes', kaleido: 'Kaléidoscope', plasma: 'Plasma', lasers: 'Lasers' };
 let visualizer = null, vizNameTimer = 0;
 let accentRGB = null, accentAt = 0;
-function initVisualizer() {
+function buildVisualizer() {
+  const canvas = $('#np-vizgl');
   visualizer = createVisualizer({
-    c2d: $('#np-viz2d'), cgl: $('#np-vizgl'),
+    canvas,
     getAnalyser: () => viz.analyser,
     // accent read at most twice a second (not every frame)
     getAccent: () => {
@@ -3190,18 +3190,55 @@ function initVisualizer() {
     },
     getCover: () => { const t = current(); return t?.cover ? thumb(t.cover) : null; },
     // focal point: where the cover sits in this view
-    getFocus: () => { const r = $('#np-cover').getBoundingClientRect(); return r.width ? { x: r.left + r.width / 2, y: r.top + r.height / 2, r: r.height / 2 } : null; },
+    getFocus: () => {
+      const r = $('.np-sleeve').getBoundingClientRect(), x = r.left + r.width / 2;
+      return r.width ? { x, y: r.top + r.height / 2, r: r.height / 2, room: $('#np-info').getBoundingClientRect().left - x } : null;
+    },
+    getRecord: recordState,
+    onLean: (a, b, grow) => {
+      lean.box ||= $('.np-lean'); lean.gloss ||= $('.np-gloss');
+      lean.box.style.transform = `perspective(${lean.box.offsetWidth * 3.5}px) rotateX(${a.toFixed(4)}rad) rotateY(${b.toFixed(4)}rad) scale(${grow.toFixed(4)})`;
+      lean.gloss.style.transform = `translateX(${((b * 2.2 - a) * 100).toFixed(2)}%)`;
+    },
+    onNoGL: () => $('#np').classList.add('no-gl'), // the record of the page takes over
   });
+  // the graphics driver restarted: start again on a new canvas
+  canvas.addEventListener('webglcontextlost', () => {
+    visualizer.setActive(false);
+    canvas.replaceWith(canvas.cloneNode());
+    buildVisualizer();
+    setVizMode(store.get('viz', 'cover'), false);
+    visualizer.setActive(npOpen());
+  }, { once: true });
+}
+const lean = {};
+// The record of the view: is it turning, where the tracks of the album begin on it (0 = outer edge,
+// 1 = centre) and how far it has been played. A radio has neither.
+const onRecord = { track: null, gaps: [], from: 0, total: 0 };
+function recordState() {
+  const t = current(), o = onRecord;
+  if (t !== o.track) {
+    const side = !t || t._radio ? [] : (t._album?.tracks || []).filter((x) => (x.disc || 1) === (t.disc || 1));
+    o.track = t; o.gaps = []; o.from = 0;
+    o.total = side.reduce((sum, x) => sum + (x.duration || 0), 0);
+    let sum = 0;
+    for (const x of side) { if (x === t) o.from = sum; sum += x.duration || 0; if (x !== side[side.length - 1]) o.gaps.push(sum / o.total); }
+  }
+  return { playing: !audio.paused, gaps: o.gaps, played: o.total ? Math.min(1, (o.from + audio.currentTime) / o.total) : null };
+}
+function initVisualizer() {
+  buildVisualizer();
   setVizMode(store.get('viz', 'cover'), false);
+  $('#np').addEventListener('mousemove', (e) => visualizer.point((e.clientX / innerWidth) * 2 - 1, (e.clientY / innerHeight) * 2 - 1));
   $('#viz-prev').addEventListener('click', () => stepViz(-1));
   $('#viz-next').addEventListener('click', () => stepViz(1));
 }
 function setVizMode(m, flash = true) {
-  if (!vizModes().includes(m)) m = 'cover';
+  if (!VIZ_MODES.includes(m)) m = 'cover';
   visualizer.setMode(m);
   store.set('viz', m);
   $('#np').classList.toggle('viz-on', m !== 'cover');
-  $('#viz-n').textContent = String(vizModes().indexOf(m) + 1).padStart(2, '0');
+  $('#viz-n').textContent = String(VIZ_MODES.indexOf(m) + 1).padStart(2, '0');
   if (!flash) return;
   const el = $('#viz-name');
   el.textContent = L(VIZ_NAMES[m]);
@@ -3210,140 +3247,9 @@ function setVizMode(m, flash = true) {
   vizNameTimer = setTimeout(() => el.classList.remove('on'), 1400);
 }
 function stepViz(d) {
-  const modes = vizModes(), i = modes.indexOf(visualizer.mode);
-  setVizMode(modes[(i + d + modes.length) % modes.length]);
+  const i = VIZ_MODES.indexOf(visualizer.mode);
+  setVizMode(VIZ_MODES[(i + d + VIZ_MODES.length) % VIZ_MODES.length]);
 }
-
-/* ================= easter egg: the logo =================
-   Quick clicks on the logo (less than 0.7 s apart):
-   - 3 clicks: unlocks a secret visualizer (the K as a neon sign), kept for good in the rotation,
-     and opens it. It opens once the clicks stop, so that going on to 5 is still possible.
-   - 5 clicks: the logo turns into a small record spinning with the music. Grab it to scratch:
-     the track follows the hand (faster, slower, back), pitch included, then spins up again on
-     release. 5 quick clicks again bring the logo back. */
-const egg = { clicks: 0, last: 0, vinyl: false, angle: 0, raf: 0, t: 0, drag: null, ease: 0 };
-const SPIN = (Math.PI * 2) / 1.8; // 33 1/3 rpm: one turn in 1.8 s
-const vizUnlocked = () => !!store.get('vizSecret', false);
-const vizModes = () => (vizUnlocked() ? [...VIZ_MODES, SECRET_VIZ] : VIZ_MODES);
-
-function eggClick() {
-  const now = performance.now();
-  egg.clicks = now - egg.last < 700 ? egg.clicks + 1 : 1;
-  egg.last = now;
-  clearTimeout(egg.timer);
-  if (egg.clicks === 5) { setVinyl(!egg.vinyl); egg.clicks = 0; } // counted again from zero: 5 more clicks switch back
-  else if (egg.clicks >= 3 && egg.clicks < 5) egg.timer = setTimeout(unlockSecretViz, 700); // the clicks stopped at 3 or 4
-}
-function setVinyl(on) {
-  egg.vinyl = on;
-  const brand = $('.brand');
-  let v = $('.brand-vinyl');
-  if (on && !v) {
-    v = document.createElement('div');
-    v.className = 'brand-vinyl';
-    v.innerHTML = '<div class="bv-disc"><div class="bv-label"></div></div>';
-    brand.insertBefore(v, brand.firstChild);
-    bindScratch(v);
-  }
-  brand.classList.toggle('egg-vinyl', on);
-  refreshDragRegions(); // the record (or the logo back) must not be taken for the window's drag area
-  if (on) {
-    paintVinylLabel();
-    if (!store.get('vinylSeen', false)) { store.set('vinylSeen', true); toast(L('Wiki-wiki ! Attrapez le disque pour scratcher.')); }
-    spinLoop();
-  }
-}
-function paintVinylLabel() {
-  const label = $('.bv-label');
-  if (!label) return;
-  const t = current();
-  label.style.backgroundImage = t?.cover ? `url('${thumb(t.cover)}')` : '';
-}
-// the record turns with the music (rate included), and stops with it
-function spinLoop() {
-  if (egg.raf) return;
-  egg.t = performance.now();
-  const tick = (now) => {
-    egg.raf = 0;
-    if (!egg.vinyl) return;
-    const dt = Math.min(0.1, (now - egg.t) / 1000);
-    egg.t = now;
-    if (!egg.drag && !audio.paused) egg.angle += dt * SPIN * (audio.playbackRate || 1);
-    const disc = $('.bv-disc');
-    if (disc) disc.style.transform = `rotate(${egg.angle}rad)`;
-    egg.raf = requestAnimationFrame(tick);
-  };
-  egg.raf = requestAnimationFrame(tick);
-}
-// Scratch: the angle of the pointer around the centre drives the record. Forward: the playback
-// rate follows the hand (pitch not preserved, like a real record). Backward: small jumps back.
-// Held still: silence. Release: the record spins up to speed again.
-function bindScratch(v) {
-  const angleAt = (e) => { const r = v.getBoundingClientRect(); return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)); };
-  v.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    try { v.setPointerCapture(e.pointerId); } catch {}
-    cancelAnimationFrame(egg.ease);
-    egg.drag = { a: angleAt(e), x: e.clientX, y: e.clientY, moved: false, t: performance.now(), speed: 0, muted: audio.muted, back: 0, lastSeek: 0 };
-    v.classList.add('grab');
-    if (!audio.paused) { audio.preservesPitch = false; audio.muted = true; } // the hand stops the record
-  });
-  v.addEventListener('pointermove', (e) => {
-    const d = egg.drag;
-    if (!d) return;
-    if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) > 6) d.moved = true; // a small slip of the mouse is still a click
-    const a = angleAt(e);
-    let delta = a - d.a;
-    if (delta > Math.PI) delta -= Math.PI * 2;
-    if (delta < -Math.PI) delta += Math.PI * 2;
-    d.a = a;
-    egg.angle += delta;
-    const now = performance.now(), dt = Math.max(0.008, (now - d.t) / 1000);
-    d.t = now;
-    d.speed = d.speed * 0.5 + (delta / dt / SPIN) * 0.5; // relative to the normal speed
-    if (audio.paused) return;
-    if (d.speed > 0.08) {
-      audio.muted = d.muted;
-      audio.playbackRate = Math.min(4, Math.max(0.25, d.speed));
-    } else if (d.speed < -0.08) {
-      // backwards: the media element cannot play in reverse, so it jumps back in small steps
-      audio.muted = d.muted;
-      audio.playbackRate = 0.5;
-      d.back += delta / SPIN;
-      if (now - d.lastSeek > 45) { audio.currentTime = Math.max(0, audio.currentTime + d.back); d.back = 0; d.lastSeek = now; }
-    } else audio.muted = true;
-  });
-  const release = (e) => {
-    const d = egg.drag;
-    if (!d) return;
-    egg.drag = null;
-    v.classList.remove('grab');
-    try { v.releasePointerCapture(e.pointerId); } catch {}
-    audio.muted = d.muted;
-    if (!d.moved) { audio.preservesPitch = true; audio.playbackRate = 1; eggClick(); return; } // a plain click counts
-    // spin-up to the normal speed (pitch slides up, like a turntable)
-    const from = audio.paused ? 1 : Math.min(4, Math.max(0.25, d.speed > 0 ? d.speed : 0.25)), t0 = performance.now();
-    const step = (now) => {
-      const k = Math.min(1, (now - t0) / 450);
-      audio.playbackRate = from + (1 - from) * (1 - Math.pow(1 - k, 3));
-      if (k < 1) egg.ease = requestAnimationFrame(step);
-      else { audio.playbackRate = 1; audio.preservesPitch = true; }
-    };
-    egg.ease = requestAnimationFrame(step);
-  };
-  v.addEventListener('pointerup', release);
-  v.addEventListener('pointercancel', release);
-}
-function unlockSecretViz() {
-  const first = !vizUnlocked();
-  store.set('vizSecret', true);
-  toast(first ? L('Visualiseur secret débloqué : {name}', { name: L(VIZ_NAMES[SECRET_VIZ]) }) : L(VIZ_NAMES[SECRET_VIZ]));
-  if (!current()) return;
-  setVizMode(SECRET_VIZ, true);
-  if (!npOpen()) openNP();
-}
-$('.brand-logo').addEventListener('click', eggClick);
 
 /* ================= parametric equalizer (eqs.js) =================
    A page of its own (button in the player bar, or E): the response curve over the live
@@ -3689,6 +3595,7 @@ function renderNP() {
   if (!t) return;
   const a = t._album;
   $('#np-cover').src = t.cover ? media(t.cover) : '';
+  $('.np-lean').classList.toggle('bare', !t.cover);
   $('.np-bg').style.backgroundImage = t.cover ? `url('${thumb(t.cover)}')` : '';
   $('#np-vinyl-label').style.backgroundImage = t.cover ? `url('${thumb(t.cover)}')` : '';
   const words = `<span>${esc(t.artist)} — ${esc(t.title)}</span>`;

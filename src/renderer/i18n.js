@@ -136,7 +136,7 @@ const EN = {
 
   // visualizers
   'Pochette': 'Cover', 'Topographie': 'Topography', 'Spectre circulaire': 'Circular spectrum', 'Spectrogramme': 'Spectrogram', 'Aurore': 'Aurora',
-  'Tunnel': 'Tunnel', 'Fractale': 'Fractal', 'Nébuleuse': 'Nebula', 'Particules': 'Particles', 'Sphère': 'Sphere', 'Ondes': 'Waves',
+  'Tunnel': 'Tunnel', 'Fractale': 'Fractal', 'Nébuleuse': 'Nebula', 'Particules': 'Particles', 'Sphère': 'Sphere', 'Ondes': 'Waves', 'Kaléidoscope': 'Kaleidoscope', 'Plasma': 'Plasma', 'Lasers': 'Lasers',
   'Visualiseur précédent (↑)': 'Previous visualizer (↑)', 'Visualiseur suivant (↓)': 'Next visualizer (↓)',
 
   'Réduire les informations': 'Fewer details', 'Afficher toutes les informations': 'Show all details',
@@ -353,9 +353,6 @@ const EN = {
   "AccurateRip": "AccurateRip",
   "Non vérifié": "Not verified",
   "Import terminé : {name}": "Import complete: {name}",
-  "Néon": "Neon",
-  "Wiki-wiki ! Attrapez le disque pour scratcher.": "Wiki-wiki! Grab the record to scratch.",
-  "Visualiseur secret débloqué : {name}": "Secret visualizer unlocked: {name}",
   "Lecteur par défaut": "Default player",
   "Ouvrez vos fichiers audio (MP3, FLAC, AAC, Ogg, Opus, WAV) avec K Music Player d’un double-clic. Windows demande de faire ce choix vous-même : le bouton ouvre la page des applications par défaut, où il suffit de cliquer sur « Définir par défaut ».": "Open your audio files (MP3, FLAC, AAC, Ogg, Opus, WAV) with K Music Player with a double-click. Windows asks you to make this choice yourself: the button opens the default apps page, where you just click “Set default”.",
   "Choisir K Music Player par défaut": "Make K Music Player the default",

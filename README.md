@@ -40,7 +40,7 @@ Albums, artistes, genres, années, morceaux, playlists. Chaque tri est découpé
 <td width="50%" valign="top">
 
 ### <img src="docs/icons/audio-waveform.svg" width="22" align="top"> En cours de lecture
-Un écran plein cadre : pochette sur vinyle, titre géant, et **8 visualiseurs audio** (topographie, spectre circulaire, spectrogramme, aurore, fractale en zoom infini, nébuleuse, sphère, ondes) qui réagissent à la musique. Flèches ↑ / ↓ pour en changer. Un **égaliseur paramétrique** (6 bandes réglables sur la courbe, spectre en direct, préréglages, préampli anti-saturation) façonne le son.
+Un écran plein cadre : la pochette et son vinyle en relief, où la musique se grave en lumière dans les sillons, et **11 visualiseurs audio** (topographie, spectre circulaire, spectrogramme, aurore, fractale en zoom infini, nébuleuse, sphère, ondes, kaléidoscope de la pochette, plasma, lasers) qui réagissent à la musique. Flèches ↑ / ↓ pour en changer. Un **égaliseur paramétrique** (6 bandes réglables sur la courbe, spectre en direct, préréglages, préampli anti-saturation) façonne le son.
 
 </td>
 </tr>
@@ -96,8 +96,8 @@ Plus de 60 000 webradios du répertoire ouvert [Radio Browser](https://www.radio
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screenshots/now-playing.jpg" alt="Écran en cours de lecture"><br><sub><b>En cours de lecture</b> : la pochette sur son vinyle, l'accent jaune de <i>amo</i>.</sub></td>
-<td width="50%"><img src="docs/screenshots/visualizer-sphere.jpg" alt="Visualiseur sphère"><br><sub><b>Visualiseur « Sphère »</b> : une grille qui se déforme au rythme de la musique.</sub></td>
+<td width="50%"><img src="docs/screenshots/now-playing.jpg" alt="Écran en cours de lecture"><br><sub><b>En cours de lecture</b> : le son se grave en direct sur le vinyle, dans l'accent jaune de <i>amo</i>.</sub></td>
+<td width="50%"><img src="docs/screenshots/visualizer-sphere.jpg" alt="Visualiseur sphère"><br><sub><b>Visualiseur « Sphère »</b> : des anneaux qui se soulèvent au rythme de la musique, entourés d'orbites.</sub></td>
 </tr>
 <tr>
 <td><img src="docs/screenshots/visualizer-fractal.jpg" alt="Visualiseur fractale"><br><sub><b>Visualiseur « Fractale »</b> : une plongée sans fin dans un ensemble de Julia.</sub></td>
