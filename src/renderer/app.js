@@ -225,6 +225,7 @@ function buildIndex() {
   renderLibStats(total, size);
   buildCdTracks(); // the disc in the drive (its tracks are not part of the library)
   addExternalTracks(); // files opened from Windows that are not in the library
+  refreshOpenFiles();  // files rewritten while they are playing or preloaded
 }
 
 /* ---- library stats tiles (sidebar) ---- */
@@ -2572,14 +2573,90 @@ function nextPos() {
   if (P.repeat !== 'off' && !P.shuffle) return 0;
   return null;
 }
+/* ---- files rewritten while they are open (tags corrected during playback) ----
+   The audio engine keeps the file as it was when it opened it. A new cover or longer tags move the
+   sound inside the file: the decoder then breaks in the middle of the track, or the end is cut.
+   - the address of a track carries its version (date + size): a rewritten file is a new address;
+   - when the library changes, the track playing is reopened at the same position (in the standby
+     element, then swapped) and the preloaded one is loaded again;
+   - an error or an end that comes too early resumes the same track where it stopped (twice at
+     most at the same place) before giving up and moving on. */
+const fileVersion = (t) => (t.mtime ? `${Math.round(t.mtime)}-${t.size || 0}` : '');
+function openTrack(el, t, nonce = '') {
+  const v = fileVersion(t);
+  el.dataset.id = t.id;
+  el.dataset.ver = v;
+  el.src = media(t.path) + (v ? `?v=${v}${nonce}` : '');
+}
+let reopening = 0;
+function reopenTrack(t, at, nonce = '', failed = null) {
+  const token = ++reopening, sb = standby(), old = audio;
+  const resume = !old.paused || !!failed; // an element stopped by an error or its end was playing
+  const live = () => token === reopening && audio === old && current()?.id === t.id && sb.dataset.id === t.id;
+  const done = () => { clearTimeout(timer); sb.removeEventListener('loadedmetadata', ready); sb.removeEventListener('seeked', swap); sb.removeEventListener('error', fail); };
+  const fail = () => { done(); if (!live()) return; delete sb.dataset.id; if (failed) failed(); };
+  const ready = () => { if (!live()) return done(); sb.currentTime = Math.min(failed ? at : old.currentTime, Math.max(0, (sb.duration || at + 1) - 0.05)); };
+  const swap = () => {
+    done();
+    if (!live()) return;
+    audio = sb;
+    old.pause();
+    delete old.dataset.id;
+    sc.last = audio.currentTime;
+    if (resume) audio.play().catch(() => {});
+    preloadNext();
+  };
+  const timer = setTimeout(fail, 8000);
+  sb.addEventListener('loadedmetadata', ready);
+  sb.addEventListener('seeked', swap);
+  sb.addEventListener('error', fail);
+  sb.pause();
+  openTrack(sb, t, nonce);
+  sb.load();
+}
+// the library was read again: anything open that was rewritten meanwhile is opened again
+function refreshOpenFiles() {
+  const t = current(), sb = standby();
+  if (t && audio.dataset.id === t.id && audio.dataset.ver !== fileVersion(t)) {
+    audio.dataset.ver = fileVersion(t);
+    if (!audio.error) reopenTrack(t, audio.currentTime);
+    return;
+  }
+  const n = sb.dataset.id && byId.get(sb.dataset.id);
+  if (sb.dataset.id && sb.dataset.id !== t?.id && (!n || sb.dataset.ver !== fileVersion(n))) { delete sb.dataset.id; preloadNext(); }
+}
+const rescue = { id: null, at: -1, tries: 0, n: 0 };
+// Position really heard. When the data stops too early the engine reports a normal end and jumps to
+// the full duration: a jump that neither a seek nor the time elapsed explains is not followed.
+const heard = { el: null, pos: 0, wall: 0 };
+function followPosition(jumped = false) {
+  const now = performance.now(), c = audio.currentTime;
+  const most = ((now - heard.wall) / 1000) * (audio.playbackRate || 1) + 2;
+  if (jumped || heard.el !== audio || c - heard.pos <= most) Object.assign(heard, { el: audio, pos: c, wall: now });
+}
+function resumeTrack(why) {
+  const t = current(), at = heard.el === audio ? heard.pos : audio.currentTime || 0;
+  if (!t || t._radio || t._cd) return false;
+  if (rescue.id !== t.id || at > rescue.at + 2) Object.assign(rescue, { id: t.id, tries: 0 });
+  rescue.at = at;
+  if (++rescue.tries > 2) return false;
+  console.warn('playback resumed', why, at.toFixed(1), '/', Math.round(t.duration || 0), t.path);
+  reopenTrack(t, at, `&r=${++rescue.n}`, () => skipBroken(t));
+  return true;
+}
+function skipBroken(t) {
+  if (current() !== t && current()?.id !== t.id) return;
+  console.warn('playback failed', audio.error?.message || '', t.path);
+  toast(L('Lecture impossible : {title} ({codec})', { title: t.title, codec: codecName(t) }));
+  setTimeout(() => { if (current()?.id === t.id) next(true); }, 600);
+}
 function preloadNext() {
   const sb = standby();
   const np = nextPos();
   const t = np == null ? null : byId.get(P.queue[P.order[np]]);
   if (!t) { if (sb.dataset.id) { delete sb.dataset.id; sb.removeAttribute('src'); sb.load(); } return; }
-  if (sb.dataset.id === t.id) return;
-  sb.dataset.id = t.id;
-  sb.src = media(t.path);
+  if (sb.dataset.id === t.id && sb.dataset.ver === fileVersion(t)) return;
+  openTrack(sb, t);
   sb.load();
 }
 // starts the track at P.pos. opts.at: start position (s); opts.restore: launch (no Last.fm, no history)
@@ -2589,15 +2666,15 @@ function load(autoplay = true, { at = 0, restore = false } = {}) {
   if (t?._radio) radioOnAir = t;
   if (!t) return;
   const sb = standby();
-  if (!at && sb.dataset.id === t.id && sb.readyState >= 2) {
+  reopening++; // a reopening still under way was for the previous track
+  if (!at && sb.dataset.id === t.id && sb.dataset.ver === fileVersion(t) && sb.readyState >= 2 && !sb.error) {
     // already buffered by the standby element: swap (no reload gap)
     const old = audio;
     audio = sb;
     old.pause();
     audio.currentTime = 0;
   } else {
-    audio.src = media(t.path);
-    audio.dataset.id = t.id;
+    openTrack(audio, t);
     if (at) audio.addEventListener('loadedmetadata', () => { audio.currentTime = Math.min(at, (audio.duration || at + 1) - 1); }, { once: true });
   }
   if (autoplay) audio.play().catch(() => {});
@@ -2706,13 +2783,20 @@ const lfTrack = (t) => ({ title: t.title, artist: t.artist, album: t.album, albu
 
 onAudio('play', () => { document.body.classList.add('is-playing'); document.body.classList.remove('paused'); navigator.mediaSession.playbackState = 'playing'; setTip($('#play'), L('Pause (Espace)')); miniSync(); });
 onAudio('pause', () => { document.body.classList.remove('is-playing'); document.body.classList.add('paused'); navigator.mediaSession.playbackState = 'paused'; setTip($('#play'), L('Lecture (Espace)')); saveSession(); miniSync(); });
-onAudio('ended', () => { if (!retryRadio()) next(true); });
+onAudio('play', () => followPosition(true));
+onAudio('seeked', () => followPosition(true));
+onAudio('timeupdate', () => followPosition());
+onAudio('ended', () => {
+  if (retryRadio()) return;
+  const full = isFinite(audio.duration) ? audio.duration : 0;
+  if (heard.el === audio && heard.pos < full - 5 && resumeTrack('early end')) return; // cut before its end
+  next(true);
+});
 onAudio('error', () => {
   const t = current();
   if (!t || !audio.src) return;
   if (t._radio) { if (!retryRadio()) toast(L('La radio ne répond pas : {name}', { name: t.station.name })); return; }
-  toast(L('Lecture impossible : {title} ({codec})', { title: t.title, codec: codecName(t) }));
-  setTimeout(() => next(true), 600);
+  if (!resumeTrack(audio.error?.message || 'error')) skipBroken(t);
 });
 let lastSave = 0;
 onAudio('timeupdate', () => {
