@@ -177,8 +177,8 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1440,
     height: 900,
-    minWidth: 980,
-    minHeight: 640,
+    minWidth: 1280,
+    minHeight: 720,
     backgroundColor: '#0b0b0d',
     icon: path.join(__dirname, 'assets', 'icon.ico'), // the K logo (built by `npm run app-icon`)
     titleBarStyle: 'hidden',

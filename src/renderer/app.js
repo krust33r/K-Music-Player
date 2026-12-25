@@ -5,6 +5,8 @@ import { initTooltips, setTip } from './tooltip.js';
 import { openColorPicker } from './colorpicker.js';
 import { overlayScrollbar } from './scrollbar.js';
 import { createVisualizer, VIZ_MODES } from './visualizer.js';
+import { setLine } from './marquee.js';
+import { createBarLight } from './barlight.js';
 import { EQ_TYPES, EQ_PRESETS, FREQ_MIN, FREQ_MAX, GAIN_MAX, Q_MIN, Q_MAX, defaultBands, defaultEq, preampOf, isFlat, createEqNodes, responseCurve } from './eq.js';
 import { t as L, isMany, locale, getLang, setLang, LANGS, translateStatic } from './i18n.js';
 import { initPlaylists, playlists, getPlaylist, createPlaylist, renamePlaylist, deletePlaylist, setPlaylistCover, addTracks, removeTrackAt, moveTrack } from './playlists.js';
@@ -2929,10 +2931,9 @@ onAudio('play', () => { ensureAudioGraph(); cancelAnimationFrame(viz.raf); vizLo
 function updateNowPlaying() {
   const t = current();
   if (!t) return;
-  $('#p-title').innerHTML = `<a data-album="${t._album.id}">${esc(t.title)}</a>`;
-  $('#p-sub').innerHTML = `<a data-artist="${esc(t.albumArtist)}">${esc(t.artist)}</a> — <a data-album="${t._album.id}">${esc(t.album)}</a>`;
+  setLine($('#p-title'), `<a data-album="${t._album.id}">${esc(t.title)}</a>`);
+  setLine($('#p-sub'), `<a data-artist="${esc(t.albumArtist)}">${esc(t.artist)}</a> — <a data-album="${t._album.id}">${esc(t.album)}</a>`);
   $('#p-cover').style.backgroundImage = t.cover ? `url('${thumb(t.cover)}')` : '';
-  $('#p-quality').innerHTML = fmtBadge(t);
   document.body.classList.toggle('live', !!t._radio);
   if (t._radio) { $('#t-cur').innerHTML = LIVE_HTML(); paintProgress(1); }
   paintDur();
@@ -3175,21 +3176,30 @@ function initMini() {
 const VIZ_NAMES = { cover: 'Pochette', topo: 'Topographie', circle: 'Spectre circulaire', spectro: 'Spectrogramme', aurora: 'Aurore', julia: 'Fractale', nebula: 'Nébuleuse', sphere: 'Sphère', waves: 'Ondes', kaleido: 'Kaléidoscope', plasma: 'Plasma', lasers: 'Lasers' };
 let visualizer = null, vizNameTimer = 0;
 let accentRGB = null, accentAt = 0;
+function accentNow() { // read at most twice a second (not every frame)
+  const now = performance.now();
+  if (!accentRGB || now - accentAt > 500) {
+    accentAt = now;
+    const v = getComputedStyle(document.documentElement).getPropertyValue('--lime-rgb').split(',').map((x) => parseInt(x, 10));
+    if (v.length === 3 && v.every((x) => x >= 0)) accentRGB = v;
+  }
+  return accentRGB;
+}
+/* ---- light behind the player bar (barlight.js) ---- */
+const barLight = createBarLight({
+  canvas: $('#p-light'),
+  getAnalyser: () => viz.analyser,
+  getAccent: accentNow,
+  isPlaying: () => !audio.paused,
+  getMid: () => { const p = $('#play').getBoundingClientRect(); return p.left + p.width / 2; }, // the lows light up around it
+});
+onAudio('play', () => barLight.wake());
 function buildVisualizer() {
   const canvas = $('#np-vizgl');
   visualizer = createVisualizer({
     canvas,
     getAnalyser: () => viz.analyser,
-    // accent read at most twice a second (not every frame)
-    getAccent: () => {
-      const now = performance.now();
-      if (!accentRGB || now - accentAt > 500) {
-        accentAt = now;
-        const v = getComputedStyle(document.documentElement).getPropertyValue('--lime-rgb').split(',').map((x) => parseInt(x, 10));
-        if (v.length === 3 && v.every((x) => x >= 0)) accentRGB = v;
-      }
-      return accentRGB;
-    },
+    getAccent: accentNow,
     getCover: () => { const t = current(); return t?.cover ? thumb(t.cover) : null; },
     // focal point: where the cover sits in this view
     getFocus: () => {
