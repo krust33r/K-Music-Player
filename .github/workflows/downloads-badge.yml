@@ -1,0 +1,37 @@
+# Counts the downloads of the installers, for the README badge.
+# The ready-made badge adds up every file of the releases, including latest.yml and the .blockmap,
+# which the app fetches by itself when it looks for updates: that says nothing about real downloads.
+# The result is one small file on its own branch ("badges"), so main keeps a clean history.
+name: Downloads badge
+
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: downloads-badge
+
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Count the installers and save the result
+        run: |
+          set -euo pipefail
+          count=$(gh api "repos/$REPO/releases?per_page=100" --paginate --jq '.[].assets[] | select(.name | endswith(".exe")) | .download_count' | awk '{ n += $1 } END { print n + 0 }')
+          json="{\"schemaVersion\":1,\"label\":\"téléchargements\",\"message\":\"$count\",\"color\":\"c6ff1a\",\"labelColor\":\"111111\"}"
+          echo "$json"
+          old=$(gh api "repos/$REPO/contents/downloads.json?ref=badges" -H 'Accept: application/vnd.github.raw' 2>/dev/null || true)
+          if [ "$old" = "$json" ]; then echo 'unchanged'; exit 0; fi
+          tree=$(gh api "repos/$REPO/git/trees" -f 'tree[][path]=downloads.json' -f 'tree[][mode]=100644' -f 'tree[][type]=blob' -f "tree[][content]=$json" --jq .sha)
+          commit=$(gh api "repos/$REPO/git/commits" -f "message=$count installer downloads" -f "tree=$tree" --jq .sha)
+          gh api -X PATCH "repos/$REPO/git/refs/heads/badges" -f "sha=$commit" -F force=true --silent 2>/dev/null \
+            || gh api "repos/$REPO/git/refs" -f ref=refs/heads/badges -f "sha=$commit" --silent
