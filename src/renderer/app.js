@@ -2908,7 +2908,7 @@ function vizLoop() {
   let bass = 0;
   for (let i = 1; i < 8; i++) bass += viz.data[i];
   const beat = Math.max(0, (bass / (7 * 255) - 0.35) / 0.65);
-  // Performance: --beat is set ONLY on the two elements that use it (setting it on the
+  // Performance: --beat is set ONLY on the few elements that use it (setting it on the
   // document root restyled every node of the page 60 times a second), and only when it
   // actually changes. The now-playing sigle is skipped while that view is closed.
   if (Math.abs(beat - viz.lastBeat) > 0.015 || (beat === 0 && viz.lastBeat !== 0)) {
@@ -2918,6 +2918,8 @@ function vizLoop() {
     viz.logo?.style.setProperty('--beat', v);
     viz.play ||= $('#play');
     viz.play?.style.setProperty('--beat', v); // its glow follows the music too
+    viz.seek ||= $('#seek-fill');
+    viz.seek?.style.setProperty('--beat', v); // and so does the light of the progress bar
     if (npOpen()) { viz.sigle ||= $('.np-sigle'); viz.sigle?.style.setProperty('--beat', v); }
   }
   if (!idle) viz.raf = requestAnimationFrame(vizLoop);

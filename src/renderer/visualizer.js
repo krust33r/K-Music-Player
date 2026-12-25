@@ -47,7 +47,7 @@ export function createVisualizer({ canvas, getAnalyser, getAccent, getCover, get
      lit: bass, mids, whole track. bands: 16 bands, lows first. kick: the bass jumping (falls back in
      a quarter of a second); age and hit: time since the last kick and its strength (kicks: the last four). flow: a clock
      that follows the energy without ever stopping or racing. */
-  const dyn = { lit: new Float32Array(3), lo: [], hi: [], bands: new Float32Array(16), bLo: [], bHi: [], kick: 0, hit: 0, age: 9, kicks: new Float32Array([9, 0, 9, 0, 9, 0, 9, 0]), slot: 0, avg: null, flow: Math.random() * 200, spin: Math.random() * 6, spinV: 0, db: new Float32Array(256) };
+  const dyn = { lit: new Float32Array(3), lo: [], hi: [], bands: new Float32Array(16), level: new Float32Array(16), bLo: [], bHi: [], kick: 0, hit: 0, age: 9, kicks: new Float32Array([9, 0, 9, 0, 9, 0, 9, 0]), slot: 0, avg: null, flow: Math.random() * 200, spin: Math.random() * 6, spinV: 0, db: new Float32Array(256) };
   const BAND_BINS = [1, 2, 3, 4, 5, 7, 9, 12, 16, 22, 30, 41, 56, 76, 104, 142, 200]; // 86 Hz per bin
   function readDynamics(dt) {
     const an = getAnalyser();
@@ -64,7 +64,7 @@ export function createVisualizer({ canvas, getAnalyser, getAccent, getCover, get
       dyn.lit[t] += (target - dyn.lit[t]) * Math.min(1, dt * (target > dyn.lit[t] ? 16 : 5));
     }
     for (let i = 0; i < 16; i++) { // in decibels too: the volume slider does not change the picture
-      const x = energy(BAND_BINS[i], BAND_BINS[i + 1]);
+      const x = dyn.level[i] = energy(BAND_BINS[i], BAND_BINS[i + 1]);
       if (dyn.bHi[i] == null) { dyn.bHi[i] = x + 3; dyn.bLo[i] = x - 12; }
       dyn.bHi[i] = Math.max(x, dyn.bHi[i] - dt * 1.5);
       dyn.bLo[i] = Math.min(x, dyn.bLo[i] + dt * 1.5);
@@ -512,6 +512,100 @@ vec2 P(){ return (uv - u_center) * vec2(u_res.x / u_res.y, 1.0); }
     motes(3, 420, 1.1);
   }
 
+  // 7. Nebula: far stars, the cloud (FRAG.nebula) and shooting stars. These fall when the music really
+  // changes: every band is compared with its last seconds, and when most of them move away together
+  // (a chorus, a break, an instrument coming in) by clearly more than usual in this song, the sky
+  // answers. A rise brings a shower and makes the cloud flare up; a fall, a single one, long and slow.
+  const COMETS = 8, comets = [], cometLight = new Float32Array(COMETS * 3), cometData = new Float32Array(COMETS * 6 * 7);
+  const sky = { quick: new Float32Array(16), slow: new Float32Array(16), warm: 0, usual: 1.2, rest: 0, flare: 0, awake: false, buf: null };
+  const COMET_VERT = `precision highp float;
+    attribute vec4 v; attribute vec3 info; uniform vec2 u_res, u_center;
+    varying vec4 v_at; varying float v_seed;
+    void main(){
+      v_at = vec4(v.zw, info.xy); v_seed = info.z;         // along the trail (0 to 1), across it, its length, its power
+      gl_Position = vec4((v.xy * vec2(u_res.y / u_res.x, 1.0) + u_center) * 2.0 - 1.0, 0.0, 1.0);
+    }`;
+  const COMET_FRAG = `precision highp float;
+    varying vec4 v_at; varying float v_seed; uniform vec3 u_color;
+    ` + PULSE + `
+    void main(){
+      float x = v_at.y, back = (1.0 - v_at.x) * v_at.z, s = clamp(v_at.x, 0.0, 1.0), on = clamp(back + 0.5, 0.0, 1.0);
+      float trail = s * s * on * (0.70 + 0.60 * noise(vec2(back * 0.10 + v_seed * 40.0, v_seed)));
+      float w = 0.60 + 1.70 * s, d = length(vec2(x, back));
+      float core = exp(-x * x / (w * w)) * trail, halo = exp(-abs(x) / (2.0 + 7.0 * s)) * trail * 0.42;
+      float head = exp(-d * d / 14.0) * 1.5 + exp(-d / 7.0) * 0.60;
+      float al = min(1.0, (core + halo + head) * v_at.w);
+      gl_FragColor = vec4(mix(u_color, vec3(1.0), clamp(core * s + head, 0.0, 0.95)) * al, al);
+    }`;
+  function shoot(count, calmly) {
+    const wide = W / H, left = -focus.x * wide, angle = Math.PI * (1.12 + Math.random() * 0.12); // down to the left, away from the text
+    for (let i = 0; i < count && comets.length < COMETS; i++) {
+      const life = calmly ? 2.1 + Math.random() * 0.6 : 1.0 + Math.random() * 0.5;
+      comets.push({
+        x: left + wide * (0.30 + 0.42 * ((i + Math.random()) / count)), y: focus.y * (0.50 + 0.55 * Math.random()),
+        angle: angle + (Math.random() - 0.5) * 0.10, speed: (calmly ? 0.62 : 1.35 + Math.random() * 0.6), length: calmly ? 0.80 : 0.50 + Math.random() * 0.35,
+        life, age: i ? -Math.random() * 0.22 * count : 0, power: i ? 0.55 + Math.random() * 0.45 : 1, seed: Math.random(),
+      });
+    }
+  }
+  function watchMusic(dt) {
+    const k = sky;
+    k.flare *= Math.exp(-dt * 1.5);
+    k.rest = Math.max(0, k.rest - dt);
+    if (dyn.quiet) { k.awake = false; return; }
+    if (!k.awake) { k.awake = true; k.quick.set(dyn.level); k.slow.set(dyn.level); k.warm = 1.2; }
+    let size = 0, way = 0;
+    for (let i = 0; i < 16; i++) {
+      k.quick[i] += (dyn.level[i] - k.quick[i]) * Math.min(1, dt * 3.5);
+      k.slow[i] += (dyn.level[i] - k.slow[i]) * Math.min(1, dt * 0.4);
+      const d = Math.max(-18, Math.min(18, k.quick[i] - k.slow[i]));
+      size += Math.abs(d) / 16; way += d / 16;
+    }
+    if (k.warm > 0) { k.warm -= dt; k.slow.set(k.quick); return; } // the sound coming back is not a change
+    k.usual += (Math.min(size, k.usual * 1.5 + 0.3) - k.usual) * Math.min(1, dt * 0.15);
+    const enough = Math.max(1.6, k.usual * 1.7);            // in dB, all bands together
+    if (k.rest || size < enough) return;
+    const strength = Math.min(1, (size / enough - 1) * 0.8 + (size - enough) / 10);
+    if (way > 0) { shoot(3 + Math.round(strength * 5), false); k.flare = 0.55 + 0.45 * strength; } else shoot(1, true);
+    for (let i = 0; i < 16; i++) k.slow[i] += (k.quick[i] - k.slow[i]) * 0.7; // that change is known now
+    k.rest = 2.5;
+  }
+  // The view was away: what it knew of the music is out of date, and must not pass for a change.
+  function clearSky() { sky.awake = false; sky.flare = 0; comets.length = 0; }
+  function drawNebula(dt) {
+    watchMusic(dt);
+    const unit = Math.max(0.8, H / 900) / H;                // one "pixel" of a 900-line view, in heights
+    let n = 0;
+    cometLight.fill(0);
+    for (let i = comets.length - 1; i >= 0; i--) {
+      const c = comets[i];
+      c.age += dt;
+      if (c.age >= c.life) { comets.splice(i, 1); continue; }
+      if (c.age <= 0) continue;
+      const t = c.age / c.life, out = Math.min(1, Math.max(0, (t - 0.62) / 0.38)), way = c.speed * c.age * (1 - 0.22 * t);
+      const power = Math.min(1, t / 0.10) * (1 - out * out * (3 - 2 * out)) * c.power, long = Math.max(unit * 4, Math.min(way, c.length) * (1 - 0.45 * out));
+      const dx = Math.cos(c.angle), dy = Math.sin(c.angle), hx = c.x + dx * way, hy = c.y + dy * way, side = unit * 26, extra = side / long;
+      cometLight.set([hx, hy, power], n * 3);
+      let o = n * 42;
+      for (const [s, q] of [[-extra, -1], [1 + extra, -1], [-extra, 1], [-extra, 1], [1 + extra, -1], [1 + extra, 1]]) {
+        cometData[o++] = hx - dx * long * (1 - s) - dy * side * q; cometData[o++] = hy - dy * long * (1 - s) + dx * side * q;
+        cometData[o++] = s; cometData[o++] = q * 26; cometData[o++] = long / unit; cometData[o++] = power; cometData[o++] = c.seed;
+      }
+      n++;
+    }
+    motes(4, 420, 1, { ground: -2 });
+    picture('nebula', (p) => { p.set('u_flare', sky.flare); p.list('u_comets', '3fv', cometLight); });
+    if (!n) return;
+    const p = use('comet');
+    sky.buf ||= gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, sky.buf); gl.bufferData(gl.ARRAY_BUFFER, cometData, gl.DYNAMIC_DRAW);
+    const v = p.at('v'), info = p.at('info');
+    gl.enableVertexAttribArray(v); gl.vertexAttribPointer(v, 4, gl.FLOAT, false, 28, 0);
+    gl.enableVertexAttribArray(info); gl.vertexAttribPointer(info, 3, gl.FLOAT, false, 28, 16);
+    gl.drawArrays(gl.TRIANGLES, 0, n * 6);
+    gl.disableVertexAttribArray(v); gl.disableVertexAttribArray(info);
+  }
+
   // 8. Sphere: a globe made of level circles only, leaning to the left on its axis, with orbits around
   // it. Each circle belongs to a band of the spectrum (bass at the equator, highs at the poles): the
   // band widens it and lights it. The peaks of the music run along the circles and the orbits as rounded waves.
@@ -955,27 +1049,41 @@ vec2 P(){ return (uv - u_center) * vec2(u_res.x / u_res.y, 1.0); }
                           + shade(cmul(p - px * vec2(0.25, 0.25), m), za, lam, pz, 2.0 * E));
     }`,
     // 7. Nebula: clouds of gas (domain-warped noise) lit from inside by three young stars, each fed by
-    // its own part of the music (lows, mids, whole track), with dark lanes of dust in front. The kicks
-    // flash the stars. The far stars are motes (see drawGL).
-    nebula: HEAD + DYN + AIR + `
+    // its own part of the music (lows, mids, whole track), with dark lanes of dust in front. Every fold
+    // of the gas also answers to its own band, so the cloud shimmers with the spectrum. A kick flashes
+    // the first star and its light travels outwards through the gas, fold after fold; the shooting
+    // stars light the gas they fly over (see drawNebula).
+    nebula: HEAD + DYN + AIR + `uniform vec3 u_comets[8]; uniform float u_flare;
     void main(){
-      vec2 p = P(), s = p * (1.9 - 0.18 * u_lit.x);          // bass: the cloud swells
+      vec2 p = P(), s = p * (1.9 - 0.18 * u_lit.x) + vec2(6.3, 2.1); // bass: the cloud swells
       float t = u_flow * 0.055;
       vec2 q = vec2(fbm(s + t), fbm(s + vec2(5.2, 1.3) - t));
       vec2 r = vec2(fbm(s + 2.3 * q + vec2(1.7, 9.2) + t * 1.4), fbm(s + 2.3 * q + vec2(8.3, 2.8)));
-      float f = fbm(s + 2.0 * r), wisps = fbm(s * 4.5 + r * 4.0 - t), gas = smoothstep(0.18, 0.78, f) * (0.35 + 1.25 * wisps), dust = smoothstep(0.46, 0.76, fbm(s * 1.6 + q * 2.4 + 9.0));
-      vec3 col = u_color * gas * 0.24, stars = vec3(0.0);
+      float f = fbm(s + 2.0 * r), wisps = fbm(s * 4.5 + r * 4.0 - t), gas = smoothstep(0.18, 0.78, f) * (0.35 + 1.25 * wisps), dust = smoothstep(0.42, 0.70, fbm(s * 1.6 + q * 2.4 + 9.0));
+      float clear = 1.0 - 0.88 * dust, note = at16(clamp((f - 0.24) / 0.44, 0.0, 1.0) * 15.0);
+      vec3 hot = mix(u_color, vec3(1.0), 0.55), stars = vec3(0.0);
+      gas *= 0.25 + 0.80 * gas;                              // deeper hollows between the folds
+      vec3 col = u_color * gas * (0.06 + 0.36 * note * note + 0.35 * u_flare) * (0.25 + 0.75 * clear);
       for (int i = 0; i < 3; i++) {
-        float I = float(i), power = 0.25 + (i == 1 ? 0.65 : 0.95) * (i == 0 ? u_lit.x : i == 1 ? u_lit.y : u_lit.z) + (i == 0 ? 0.9 : 0.35) * u_kick;
+        float I = float(i), lit = i == 0 ? u_lit.x : i == 1 ? u_lit.y : u_lit.z;
+        float power = 0.05 + (i == 1 ? 0.85 : 1.10) * lit * lit * lit + (i == 0 ? 1.0 : 0.40) * u_kick + 0.9 * u_flare;
         vec2 at = i == 0 ? vec2(-0.04, 0.02) : i == 1 ? vec2(-0.46, 0.24) : vec2(0.26, -0.27);
         at += 0.05 * vec2(sin(t * 1.7 + I * 2.1), cos(t * 1.3 + I * 4.0));
         vec2 d = p - at; float l = length(d);
-        float glow = power / (1.0 + l * l * (i == 0 ? 17.0 : 34.0));
-        col += u_color * (gas * 1.15 + 0.06) * glow * (1.0 - 0.80 * dust);
-        col += mix(u_color, vec3(1.0), 0.7) * pow(gas, 3.0) * glow * glow * 0.9;       // the folds nearest to the star
-        float size = i == 0 ? 1.0 : 0.6;
-        stars += vec3(1.0) * power * exp(-l * l * 5200.0 / (size * size)) * 1.6;
-        stars += mix(u_color, vec3(1.0), 0.5) * power * (exp(-abs(d.y) * 420.0 - abs(d.x) * 11.0 / size) + exp(-abs(d.x) * 420.0 - abs(d.y) * 11.0 / size)) * 0.55;
+        float glow = power / (1.0 + l * l * (i == 0 ? 18.0 : 34.0));
+        col += u_color * (gas * 0.95 + 0.03) * glow * clear;
+        col += hot * pow(gas, 3.0) * glow * glow * 0.55;                                 // the folds nearest to the star
+        if (i == 0) for (int j = 0; j < 4; j++) {                                       // its flashes, on their way through the gas
+          float a = u_kicks[j].x, off = (l + 0.35 * (f - 0.47) - 0.05 - a * 0.80) / (0.035 + 0.06 * a);
+          col += hot * u_kicks[j].y * exp(-a * 1.9) * exp(-off * off) * gas * (0.30 + 0.70 * clear) * 1.25;
+        }
+        float size = i == 0 ? 1.0 : 0.6, spark = min(power, 1.7);
+        stars += vec3(1.0) * spark * exp(-l * l * 5200.0 / (size * size)) * 1.6;
+        stars += mix(u_color, vec3(1.0), 0.5) * spark * (exp(-abs(d.y) * 420.0 - abs(d.x) * 11.0 / (size * (0.6 + 0.6 * spark))) + exp(-abs(d.x) * 420.0 - abs(d.y) * 11.0 / (size * (0.6 + 0.6 * spark)))) * 0.55;
+      }
+      for (int i = 0; i < 8; i++) {
+        vec2 d = p - u_comets[i].xy;
+        col += hot * u_comets[i].z * (gas * 0.9 + 0.03) / (1.0 + dot(d, d) * 75.0);
       }
       col *= 1.0 - 0.7 * smoothstep(0.55, 1.0, uv.x);                                    // thinner under the text
       gl_FragColor = lightOut(col * 0.85 + stars);
@@ -1030,9 +1138,10 @@ vec2 P(){ return (uv - u_center) * vec2(u_res.x / u_res.y, 1.0); }
     }`,
     // 11. Plasma: a liquid sheet lit from the side, like molten metal in the accent colour. The height
     // is a few warped waves; its slope gives the light (a glossy highlight, deep shadows), and thin
-    // bright lines run along its levels. The bass raises the swell, each kick drops a stone in the
-    // middle (a ring that travels outwards), the highs polish the highlights.
-    plasma: HEAD + DYN + `float height(vec2 p){
+    // bright lines run along its levels. The bass raises the swell, each kick sends a light up
+    // the relief: it leaves the hollows and sets the level lines ablaze one after the other, up to the
+    // crests. The highs polish the highlights.
+    plasma: HEAD + DYN + AIR + `float height(vec2 p){
       float t = u_flow * 0.55;
       vec2 q = p * 2.75;
       q += 0.60 * vec2(sin(q.y * 1.15 + t * 0.9), cos(q.x * 0.95 - t * 0.7));
@@ -1040,8 +1149,6 @@ vec2 P(){ return (uv - u_center) * vec2(u_res.x / u_res.y, 1.0); }
       float h = sin(q.x * 1.45 + t * 0.6) * cos(q.y * 1.25 - t * 0.5)
               + 0.60 * sin(dot(q, vec2(0.83, 1.31)) + t * 0.75)
               + 0.35 * cos(dot(q, vec2(-1.71, 0.92)) - t * 0.55);
-      float r = length(p), front = r - u_age * 0.95;       // the ring left by the last kick
-      h += 0.85 * u_hit * exp(-u_age * 1.9) * exp(-front * front * 60.0) * cos(front * 22.0) * smoothstep(0.0, 0.16, r);
       return h;
     }
     void main(){
@@ -1065,6 +1172,15 @@ vec2 P(){ return (uv - u_center) * vec2(u_res.x / u_res.y, 1.0); }
       spec *= depth * (0.45 + 1.0 * u_lit.y + 0.6 * u_kick);
       col += mix(u_color, vec3(1.0), clamp(spec * 1.3, 0.0, 0.85)) * spec * 1.2;  // white only at its heart
       col += mix(u_color, vec3(1.0), 0.45) * line * (0.10 + 0.38 * u_lit.y + 0.35 * u_kick);
+      float slope = length(g), rise = smoothstep(0.25, 2.2, slope), near = 0.5 - iso, climb = 0.0;
+      for (int i = 0; i < 4; i++) {                        // the light of the last kicks, on its way up
+        float a = u_kicks[i].x, off = h + 0.75 - 2.9 * (1.0 - exp(-a * 2.3));
+        off /= off > 0.0 ? 0.16 : 0.55;                    // a sharp front, a long tail behind it
+        climb += u_kicks[i].y * exp(-a * 1.3) * exp(-off * off);
+      }
+      float halo = exp(-near * near * 60.0) * rise;        // on the slopes only: the flat hollows stay dark
+      col += mix(u_color, vec3(1.0), 0.70) * climb * line * 1.40;
+      col += mix(u_color, vec3(1.0), 0.25) * climb * halo * (0.16 + 0.80 * dif * dif);
       float d = length(p * vec2(0.70 / clamp(u_res.x / u_res.y / 1.85, 1.0, 2.6), 1.0)); // as wide as the view
       col *= smoothstep(1.05, 0.25, d);                    // the sheet sinks into the dark around it
       gl_FragColor = lightOut(col);
@@ -1130,7 +1246,7 @@ vec2 P(){ return (uv - u_center) * vec2(u_res.x / u_res.y, 1.0); }
   // the programs that are not a plain full-screen picture (those are in FRAG)
   const SHADERS = {
     motes: [MOTES_VERT, MOTES_FRAG], topo: [TOPO_VERT, TOPO_FRAG], circle: [CIRCLE_VERT, CIRCLE_FRAG], waves: [WAVE_VERT, WAVE_FRAG],
-    sphere: [SPHERE_VERT, SPHERE_FRAG], dust: [DUST_VERT, DUST_FRAG], halo: [VERT, HALO_FRAG],
+    sphere: [SPHERE_VERT, SPHERE_FRAG], dust: [DUST_VERT, DUST_FRAG], comet: [COMET_VERT, COMET_FRAG], halo: [VERT, HALO_FRAG],
   };
   // a program, built the first time a scene needs it (opening the view stays instant)
   function program(name) {
@@ -1184,7 +1300,7 @@ vec2 P(){ return (uv - u_center) * vec2(u_res.x / u_res.y, 1.0); }
   }
   // Every scene, from back to front
   const SCENES = {
-    cover: drawCover, topo: drawTopo, circle: drawCircle, spectro: drawSpectro, sphere: drawSphere, waves: drawWaves,
+    cover: drawCover, topo: drawTopo, circle: drawCircle, spectro: drawSpectro, nebula: drawNebula, sphere: drawSphere, waves: drawWaves,
     aurora() { motes(4, 320, 1, { ground: -0.05 }); picture('aurora'); motes(0, 90, 0.5, { ground: focus.y - 0.82 }); },
     julia(dt) {
       dive += dt * zoomSpeed;
@@ -1192,7 +1308,6 @@ vec2 P(){ return (uv - u_center) * vec2(u_res.x / u_res.y, 1.0); }
       mist([0.15, 0], [2.2, 3.2], 0.34);
       motes(2, MOTES, 0.9, { at: [0.15, 0] });
     },
-    nebula() { motes(4, 420, 1, { ground: -2 }); picture('nebula'); },
     kaleido(dt) {
       loadCover();
       if (!cover.pending) cover.show = Math.min(1, cover.show + dt * 2.5);
@@ -1202,7 +1317,7 @@ vec2 P(){ return (uv - u_center) * vec2(u_res.x / u_res.y, 1.0); }
       });
       motes(1, 420, 0.8, { ring: focus.r * 0.95 });
     },
-    plasma() { picture('plasma'); },
+    plasma() { picture('plasma'); motes(0, 200, 0.7, { ground: focus.y - 1 }); },
     lasers() { picture('lasers'); motes(0, 240, 0.8, { ground: focus.y - 1 }); },
   };
   let dive = Math.random() * 50; // how far the fractal has been travelled, for the grains flying past
@@ -1266,11 +1381,12 @@ vec2 P(){ return (uv - u_center) * vec2(u_res.x / u_res.y, 1.0); }
       if (!VIZ_MODES.includes(m)) m = 'cover';
       mode = m;
       if (m === 'cover') putAway(0.1);
+      clearSky();
       stop();
       clearAll();
       schedule();
     },
-    setActive(on) { active = on; if (on) { putAway(0.4); schedule(); } else stop(); },
+    setActive(on) { if (on && !active) clearSky(); active = on; if (on) { putAway(0.4); schedule(); } else stop(); },
     point(x, y) { pointer.x = x; pointer.y = y; },
     wake() { schedule(); },
   };

@@ -574,20 +574,44 @@ body.np-open .p-cover::after { background-image: var(--chev-down); }
 .p-sub a:hover, .p-title a:hover { color: var(--lime); }
 .p-center { display: flex; flex-direction: column; align-items: center; gap: var(--s); }
 .p-controls { display: flex; align-items: center; gap: var(--m); }
-/* 48px button (XXL + L), 24px icon */
-.play-btn .ic { width: 24px; height: 24px; }
-.play-btn { width: calc(var(--xxl) + var(--l)); height: calc(var(--xxl) + var(--l)); border-radius: var(--m); background: var(--lime); color: var(--ink); /* always dark (the accent is never dark, see accent.js) */ display: grid; place-items: center; transition: transform .25s var(--spring), box-shadow .3s; position: relative; }
-.play-btn:hover { transform: scale(1.08); box-shadow: 0 0 0 var(--xs) rgba(var(--lime-rgb), .15); }
-.play-btn:active { transform: scale(.92); }
+/* 48px button (XXL + L), 24px icon. Tinted glass: nothing is filled. Three layers of light in it:
+   .pb-light, two soft lights drifting inside; .pb-rim, a gleam running round the edge while playing;
+   .pb-ring, a thin ring leaving the button on play and coming back to it on pause. Everything that
+   moves is a transform or an opacity. */
+.play-btn { width: calc(var(--xxl) + var(--l)); height: calc(var(--xxl) + var(--l)); border-radius: var(--m); display: grid; place-items: center; position: relative;
+  color: color-mix(in srgb, var(--lime) 45%, #fff); background: rgba(var(--lime-rgb), .07); box-shadow: inset 0 0 0 var(--xxs) rgba(var(--lime-rgb), .26);
+  transition: transform .25s var(--spring), background .25s, box-shadow .25s; }
+.play-btn:hover { transform: scale(1.08); background: rgba(var(--lime-rgb), .13); box-shadow: inset 0 0 0 var(--xxs) rgba(var(--lime-rgb), .5); }
+.play-btn:active { transform: scale(.92); background: rgba(var(--lime-rgb), .22); }
+.play-btn > span { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; }
+/* the light keeps to the edges, so the symbol always reads */
+.pb-light { overflow: hidden; opacity: .4; transition: opacity .3s; -webkit-mask: radial-gradient(circle, rgba(0,0,0,.3) 20%, #000 72%); mask: radial-gradient(circle, rgba(0,0,0,.3) 20%, #000 72%); }
+.pb-light::before, .pb-light::after { content: ''; position: absolute; inset: -20%; animation: pb-drift 7s ease-in-out infinite alternate paused; }
+.pb-light::before { background: radial-gradient(closest-side, rgba(var(--lime-rgb), .85), transparent); transform: translate(-38%, 40%); }
+.pb-light::after { background: radial-gradient(closest-side, rgba(var(--lime-rgb), .6), transparent); transform: translate(42%, -38%); animation-name: pb-drift-2; animation-duration: 9.5s; }
+body.is-playing .pb-light { opacity: calc(.4 + var(--beat, 0) * .6); transition: opacity .08s linear; }
+.pb-rim { padding: var(--xxs); overflow: hidden; opacity: 0; transition: opacity .5s; -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+.pb-rim::before { content: ''; position: absolute; inset: -25%; background: conic-gradient(transparent 35%, rgba(var(--lime-rgb), .9) 82%, #fff 97%, transparent); animation: spin 5s linear infinite paused; }
+body.is-playing .pb-rim { opacity: 1; }
+body.is-playing :is(.pb-light, .pb-rim)::before, body.is-playing .pb-light::after, .play-btn:hover .pb-light::before, .play-btn:hover .pb-light::after { animation-play-state: running; }
+.pb-ring { box-shadow: 0 0 0 1px var(--lime); opacity: 0; }
+body.is-playing .pb-ring { animation: pb-out .7s var(--ease); }
+body.paused .pb-ring { animation: pb-in .4s var(--ease); }
+@keyframes pb-drift { to { transform: translate(34%, 30%); } }
+@keyframes pb-drift-2 { to { transform: translate(-34%, -42%); } }
+@keyframes pb-out { from { opacity: .8; } to { opacity: 0; transform: scale(1.5); } }
+@keyframes pb-in { from { opacity: 0; transform: scale(1.4); } 60% { opacity: .5; } to { opacity: 0; } }
 /* while playing: an outer glow in the accent colour that breathes. The glow is a static shadow on a
    layer behind the button; only its opacity is animated (composited, no repaint each frame). */
-.play-btn::before { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; box-shadow: 0 0 var(--l) var(--xxs) rgba(var(--lime-rgb), .65), 0 0 var(--xxl) var(--xs) rgba(var(--lime-rgb), .3); opacity: 0; pointer-events: none; }
+.play-btn::before { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; box-shadow: 0 0 var(--l) rgba(var(--lime-rgb), .28); opacity: 0; pointer-events: none; }
 /* follows the music like the logo glow: --beat (bass level, 0..1) is set on #play by the analyser (app.js) */
 body.is-playing .play-btn::before { opacity: calc(.12 + var(--beat, 0) * .88); transition: opacity .08s linear; }
-/* optical offset: 2px to the left of the previous position (the outline triangle's box already sits right of centre) */
-.play-btn .ic.ico-play { margin-left: 0; }
-.play-btn .ico-pause, body.is-playing .play-btn .ico-play { display: none; }
-body.is-playing .play-btn .ico-pause { display: block; }
+/* the two symbols share the same cell and turn into each other */
+.play-btn .ic { width: 24px; height: 24px; grid-area: 1 / 1; position: relative; z-index: 1; transition: opacity .16s, transform .35s var(--spring); }
+.play-btn .ico-pause, body.is-playing .play-btn .ico-play { opacity: 0; }
+.play-btn .ico-pause { transform: scaleY(.25); }
+body.is-playing .play-btn .ico-play { transform: rotate(90deg) scale(.5); }
+body.is-playing .play-btn .ico-pause { opacity: 1; transform: none; }
 #repeat .ico-repeat-one, #repeat.one .ico-repeat-all { display: none; }
 #repeat.one .ico-repeat-one { display: block; }
 .p-progress { width: 100%; display: flex; align-items: center; gap: var(--m); }
@@ -599,6 +623,14 @@ body.is-playing .play-btn .ico-pause { display: block; }
 .bar { flex: 1; height: var(--xs); border-radius: var(--xxs); background: rgba(255,255,255,.1); position: relative; cursor: pointer; }
 .bar::before { content: ''; position: absolute; inset: calc(var(--s) * -1) 0; }
 .bar-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: inherit; background: var(--lime); width: 0; box-shadow: 0 0 var(--s) rgba(var(--lime-rgb), .55); }
+/* song progress: over its last stretch the line slowly turns to a lighter tint of its own colour, with
+   no visible end point. ::after is the line, ::before its light: a blurred copy underneath, faint at
+   the start and fuller towards the end, which beats with the music. */
+#seek-fill { background: none; box-shadow: none; }
+#seek-fill::before, #seek-fill::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; }
+#seek-fill::after { background: linear-gradient(to left in oklab, color-mix(in oklab, var(--lime) 52%, #fff), color-mix(in oklab, var(--lime) 82%, #fff) 60px, var(--lime) 150px, color-mix(in srgb, var(--lime) 62%, transparent) max(100%, 151px)); }
+#seek-fill::before { inset: -1px 0; background: linear-gradient(to left, color-mix(in srgb, var(--lime) 85%, #fff), rgba(var(--lime-rgb), .6) 110px, rgba(var(--lime-rgb), .2) max(100%, 111px)); filter: blur(5px); opacity: .5; }
+body.is-playing #seek-fill::before { opacity: calc(.6 + var(--beat, 0) * .4); transition: opacity .08s linear; }
 .bar-knob { position: absolute; top: 50%; width: var(--m); height: var(--m); border-radius: var(--xs); background: var(--lime); transform: translate(-50%, -50%) scale(0); transition: transform .2s var(--spring); left: 0; box-shadow: 0 0 0 var(--xs) rgba(var(--lime-rgb), .2); }
 .bar:hover .bar-knob, .bar.drag .bar-knob { transform: translate(-50%, -50%) scale(1); }
 .bar.vol .bar-fill { background: var(--text); box-shadow: none; }
@@ -1252,6 +1284,7 @@ html.nav-vt::view-transition-new(root) { animation: vt-in .24s ease both; }
 body.live #t-cur { width: auto; }
 body.live #seek { pointer-events: none; }
 body.live #seek .bar-fill { opacity: .35; }
+body.live #seek .bar-fill::after { background: var(--lime); } /* a radio has no end to reach */
 body.live #seek .bar-knob { display: none; }
 
 /* radio search: the clear cross only when there is text */

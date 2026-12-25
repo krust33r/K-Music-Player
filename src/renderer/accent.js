@@ -53,7 +53,7 @@ export function currentAccent() {
   try { return normalizeHex(localStorage.getItem(KEY + '.auto')) || DEFAULT_ACCENT; } catch { return DEFAULT_ACCENT; }
 }
 
-/* ---- auto mode: dominant vivid colour of a cover ---- */
+/* ---- auto mode: dominant colour of a cover, as the eye sees it ---- */
 function rgbToHsl(r, g, b) {
   r /= 255; g /= 255; b /= 255;
   const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2;
@@ -66,8 +66,71 @@ function hslToHex(h, s, l) {
   const f = (n) => { const k = (n + h * 12) % 12; const a = s * Math.min(l, 1 - l); return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))); };
   return '#' + [f(0), f(8), f(4)].map((v) => v.toString(16).padStart(2, '0')).join('');
 }
+const LINEAR = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+const ramp = (a, b, x) => { x = Math.min(1, Math.max(0, (x - a) / (b - a))); return x * x * (3 - 2 * x); };
+const HUES = 36; // hue slices of 10 degrees
+const MIN_CONTRAST = 6.1; // of a cover colour on the panels (WCAG asks 4.5 for small text)
+const SATURATION = 1.2; // a touch more colour than the cover itself
+const MAX_SOFT = 0.62; // of the weakest channel to the strongest (linear light): paler, a tint would pass for white
+const PANEL_LUM = 0.0048; // #0f0f0f, the lightest large surface
+const toByte = (c) => Math.round(255 * (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055));
+// The accent of a small picture (RGBA pixels). Colours are compared in OKLab, where equal distances look
+// equal: a soft blue spread over a whole cover counts as blue, although no pixel of it is vivid, and the
+// tint of a nearly black pixel hardly counts. Vivid pixels weigh more, so a red logo on a black cover
+// still gives red. The answer is white only when there is no visible colour at all.
+// The colour keeps the character it has on the cover, soft or vivid, with just a little more saturation;
+// its light is raised, like a longer exposure, until it stands out on the dark interface.
+export function accentOfPixels(d) {
+  const mass = new Float32Array(HUES), seen = [];
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] < 128) continue;
+    const r = LINEAR[d[i]], g = LINEAR[d[i + 1]], b = LINEAR[d[i + 2]];
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    const light = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+    const A = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+    const chroma = Math.hypot(A, B);
+    const w = chroma ** 1.4 * ramp(0.008, 0.03, chroma) * ramp(0.09, 0.30, light) * (1 - ramp(0.93, 1, light));
+    if (w <= 0) continue;
+    const h = ((Math.atan2(B, A) / (2 * Math.PI) + 1) % 1) * HUES;
+    mass[Math.floor(h) % HUES] += w;
+    seen.push(h, w, chroma, r, g, b);
+  }
+  // the strongest family of neighbouring hues (a colour is never a single slice)
+  let best = 0, top = -1;
+  for (let i = 0; i < HUES; i++) {
+    let sum = 0;
+    for (let k = -2; k <= 2; k++) sum += mass[(i + k + HUES) % HUES] * (3 - Math.abs(k));
+    if (sum > top) { top = sum; best = i + 0.5; }
+  }
+  // its average colour, over 30 degrees on each side
+  let W = 0, C = 0;
+  const mean = [0, 0, 0]; // linear light
+  for (let i = 0; i < seen.length; i += 6) {
+    const off = Math.abs(seen[i] - best), w = seen[i + 1];
+    if (Math.min(off, HUES - off) > 3) continue;
+    W += w; C += seen[i + 2] * w;
+    // each pixel counts by its colour, not by its light: a dark one is as good a witness as a bright one
+    const e = w / Math.max(seen[i + 3], seen[i + 4], seen[i + 5]);
+    for (let k = 0; k < 3; k++) mean[k] += seen[i + 3 + k] * e;
+  }
+  const chroma = W ? C / W : 0, share = (W / (d.length / 4)) * 1000;
+  // greyscale artwork: white accent, like the "Blanc" preset. A faint tint must cover more of the picture than a vivid one
+  if (share < 0.85 - 0.55 * ramp(0.03, 0.10, chroma)) return NEUTRAL_ACCENT;
+  // more exposure: the strongest channel comes near its maximum (less near for a soft colour, whose other
+  // channels follow close behind: it would end up almost white), the proportions unchanged
+  const high = Math.max(...mean), soft = Math.min(...mean) / high; // 0: pure colour, 1: grey
+  const widen = Math.max(1, (1 - MAX_SOFT) / Math.max(1e-6, 1 - soft)); // the faintest tints move away from grey
+  const tint = (c) => LINEAR[Math.max(0, Math.round(255 - (255 - toByte(1 - (1 - c / high) * widen)) * SATURATION))];
+  const light = mean.map((c) => tint(c) * (0.86 - 0.26 * ramp(0.1, 0.7, soft)));
+  // a deep blue or red is still dark at that point: white is mixed in, just enough for the contrast
+  const lum = 0.2126 * light[0] + 0.7152 * light[1] + 0.0722 * light[2], need = MIN_CONTRAST * (PANEL_LUM + 0.05) - 0.05;
+  const mix = Math.max(0, (need - lum) / (1 - lum));
+  return '#' + light.map((c) => toByte(c + (1 - c) * mix).toString(16).padStart(2, '0')).join('');
+}
 const coverCache = new Map();
-// Resolves to a hex accent: the cover's vivid colour, white for greyscale artwork,
+// Resolves to a hex accent: the cover's dominant colour, white for greyscale artwork,
 // or null when the image cannot be read.
 export function accentFromCover(url) {
   if (!url) return Promise.resolve(null);
@@ -78,28 +141,10 @@ export function accentFromCover(url) {
     img.onload = () => {
       try {
         const c = document.createElement('canvas');
-        c.width = c.height = 40;
+        c.width = c.height = 48;
         const g = c.getContext('2d', { willReadFrequently: true });
-        g.drawImage(img, 0, 0, 40, 40);
-        const d = g.getImageData(0, 0, 40, 40).data;
-        // 24 hue buckets, weighted towards saturated mid-tones
-        const bins = Array.from({ length: 24 }, () => ({ w: 0, h: 0, s: 0 }));
-        for (let i = 0; i < d.length; i += 4) {
-          const [h, s, l] = rgbToHsl(d[i], d[i + 1], d[i + 2]);
-          const w = s * s * Math.max(0, 1 - Math.abs(l - 0.5) * 1.8);
-          if (w < 0.03) continue;
-          const b = bins[Math.floor(h * 24) % 24];
-          b.w += w; b.h += h * w; b.s += s * w;
-        }
-        const best = bins.reduce((a, b) => (b.w > a.w ? b : a));
-        // greyscale artwork (no real colour): white accent, like the "Blanc" preset
-        let hex = NEUTRAL_ACCENT;
-        if (best.w > 12) {
-          // make it legible on the dark UI: vivid and fairly light
-          const h = best.h / best.w;
-          const s = Math.min(1, Math.max(0.65, best.s / best.w));
-          hex = hslToHex(h, s, 0.64);
-        }
+        g.drawImage(img, 0, 0, 48, 48);
+        const hex = accentOfPixels(g.getImageData(0, 0, 48, 48).data);
         coverCache.set(url, hex);
         resolve(hex);
       } catch { resolve(null); }
