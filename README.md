@@ -9,7 +9,7 @@ Un lecteur de musique local pour Windows, pensé pour celles et ceux qui ont une
 
 [![Dernière version](https://img.shields.io/github/v/release/krust33r/K-Music-Player?label=version&color=c6ff1a&labelColor=111111&style=for-the-badge)](../../releases/latest)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-c6ff1a?labelColor=111111&style=for-the-badge)](../../releases/latest)
-[![Téléchargements](https://img.shields.io/github/downloads/krust33r/K-Music-Player/total?label=t%C3%A9l%C3%A9chargements&color=c6ff1a&labelColor=111111&style=for-the-badge)](../../releases)
+[![Téléchargements](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fkrust33r%2FK-Music-Player%2Fbadges%2Fdownloads.json&style=for-the-badge)](../../releases)
 
 <br>
 
