@@ -15,7 +15,7 @@ Un lecteur de musique local pour Windows, pensé pour celles et ceux qui ont une
 
 <img src="docs/screenshots/albums.jpg" alt="La bibliothèque, l'accent pris sur la pochette en cours de lecture">
 
-<sub>L'interface prend la couleur de l'album en cours : ici <i>Koi No Yokan</i> de Deftones.</sub>
+<sub>L'interface prend la couleur de l'album en cours : ici <i>Unstable</i> d'Adema. Chaque capture de cette page a la sienne.</sub>
 
 </div>
 
@@ -96,7 +96,7 @@ Plus de 60 000 webradios du répertoire ouvert [Radio Browser](https://www.radio
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screenshots/now-playing.jpg" alt="Écran en cours de lecture"><br><sub><b>En cours de lecture</b> : le son se grave en direct sur le vinyle, dans l'accent jaune de <i>amo</i>.</sub></td>
+<td width="50%"><img src="docs/screenshots/now-playing.jpg" alt="Écran en cours de lecture"><br><sub><b>En cours de lecture</b> : le son se grave en direct sur le vinyle, dans le bleu de la pochette de Revocation.</sub></td>
 <td width="50%"><img src="docs/screenshots/visualizer-sphere.jpg" alt="Visualiseur sphère"><br><sub><b>Visualiseur « Sphère »</b> : des anneaux qui se soulèvent au rythme de la musique, entourés d'orbites.</sub></td>
 </tr>
 <tr>
@@ -110,6 +110,10 @@ Plus de 60 000 webradios du répertoire ouvert [Radio Browser](https://www.radio
 <tr>
 <td><img src="docs/screenshots/jump-grid.jpg" alt="Grille Aller à"><br><sub><b>Aller à</b> : un clic sur un en-tête de groupe, et toute la bibliothèque est à portée.</sub></td>
 <td><img src="docs/screenshots/settings.jpg" alt="Réglages"><br><sub><b>Réglages</b> : accent automatique, langue, taille et contenu de l'interface.</sub></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/visualizer-nebula.jpg" alt="Visualiseur nébuleuse"><br><sub><b>Visualiseur « Nébuleuse »</b> : le gaz s'illumine avec le son, des étoiles filantes passent quand la musique change d'intensité.</sub></td>
+<td><img src="docs/screenshots/radios.jpg" alt="Page Radios"><br><sub><b>Radios</b> : plus de 60 000 webradios, par genre ou populaires dans votre pays.</sub></td>
 </tr>
 </table>
 
